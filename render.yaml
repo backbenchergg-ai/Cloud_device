@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: cloud-device
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: CLOUD_DEVICE_CHROMIUM
+        value: packaged
+      # Render will ask for this value when the Blueprint is created.
+      # Never commit the password to Git.
+      - key: CLOUD_DEVICE_PASSWORD
+        sync: false
