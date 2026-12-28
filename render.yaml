@@ -1,4 +1,4 @@
-# Render Blueprint — Cloud Device (cloud browser + auto clicker)
+# Render Blueprint — Virtual RDP (full desktop + Chromium in your browser)
 # Deploy: Render Dashboard -> New + -> Blueprint -> pick this repository.
 services:
   - type: web
@@ -8,18 +8,18 @@ services:
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:
-      - key: VIEWPORT_WIDTH
-        value: "1920"
-      - key: VIEWPORT_HEIGHT
-        value: "1080"
-      - key: MAX_SESSIONS
-        value: "1"
-      - key: JPEG_QUALITY
-        value: "65"
-    # Google login stays saved across restarts only with a persistent disk.
-    # Disks need a paid plan - uncomment the block below and change plan to "starter"
-    # if you want the login session to survive redeploys:
+      - key: ACCESS_PASSWORD
+        sync: false          # Render prompts you — set a strong password!
+      - key: DATA_DIR
+        value: /data
+      - key: SCREEN_WIDTH
+        value: "1280"
+      - key: SCREEN_HEIGHT
+        value: "720"
+    # Google login stays saved across restarts and deploys ONLY with a
+    # persistent disk. Disks need a paid plan — switch plan to "starter"
+    # and uncomment the block below:
     # disk:
-    #   name: profiles
-    #   mountPath: /app/data
+    #   name: rdp-data
+    #   mountPath: /data
     #   sizeGB: 1

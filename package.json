@@ -1,8 +1,8 @@
 {
   "name": "cloud-device",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Cloud browser (RDP-style remote Chromium) with Google login support and an Android-style multi-point auto clicker. Render-ready.",
+  "description": "Virtual RDP: full Linux desktop + Chromium streamed to your browser via noVNC. Google login persists, built-in auto clicker, Render-ready.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "express": "^4.21.2",
-    "playwright": "1.49.1",
     "ws": "^8.18.0"
   }
 }

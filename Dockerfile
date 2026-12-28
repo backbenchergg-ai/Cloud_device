@@ -1,22 +1,45 @@
-# Real Chromium with all system dependencies (matches the installed playwright version)
-FROM node:20-bookworm-slim
+# Virtual RDP — full Linux desktop (Xvfb + fluxbox + Chromium) streamed via noVNC
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    SCREEN_WIDTH=1280 \
+    SCREEN_HEIGHT=720 \
+    DISPLAY=:0 \
+    DATA_DIR=/data \
+    NOVNC_DIR=/usr/share/novnc \
+    PORT=10000 \
+    NODE_ENV=production
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        xvfb \
+        x11vnc \
+        fluxbox \
+        chromium \
+        xdotool \
+        novnc \
+        supervisor \
+        nodejs \
+        npm \
+        ca-certificates \
+        fonts-liberation \
+        fonts-noto-core \
+        fonts-noto-color-emoji \
+        procps \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-
-# Skip the npm postinstall browser download (we install chromium explicitly below)
-ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-ENV NODE_ENV=production
 
 COPY package.json ./
 RUN npm install --omit=dev
 
-# Install the Chromium build matching the installed playwright package + system deps
-RUN npx playwright install --with-deps chromium
+COPY server.js ./
+COPY src ./src
+COPY public ./public
+COPY supervisord.conf /app/supervisord.conf
 
-COPY . .
+# Chromium profile lives here (mount a Render disk at /data to keep logins)
+RUN mkdir -p /data/chrome-profile /data/chrome-home
 
-ENV PORT=10000
-ENV PROFILE_DIR=/app/data/profiles
 EXPOSE 10000
 
-CMD ["npm", "start"]
+CMD ["/usr/bin/supervisord", "-c", "/app/supervisord.conf"]

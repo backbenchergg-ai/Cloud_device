@@ -1,65 +1,106 @@
-# Cloud Device — Cloud Browser + Auto Clicker
+# Cloud Device — Virtual RDP
 
-A **cloud browser** you control like a remote desktop (RDP-style): a real Chromium browser runs on the server, its screen is streamed to your browser tab, and your mouse/keyboard control it — from any device.
+একটা সম্পূর্ণ **ভার্চুয়াল RDP** — তোমার ফোন বা ল্যাপটপের ব্রাউজারেই একটা ফুল ডেস্কটপ চলবে, সেখানে সত্যিকারের Chromium ব্রাউজার খোলা থাকবে। স্ক্রিনের **যেকোনো জায়গায় টাচ/ক্লিক/টাইপ/স্ক্রল** কাজ করবে — ঠিক RDP-র মতো। Google লগইন একবার করলে সেভ থাকে, আর সাথে অটো ক্লিকারও আছে।
 
-- **All websites** supported (type any URL or search term)
-- **Google login supported** — sign in once inside the cloud browser; the session is saved in the server-side browser profile
-- **Android-style multi-point Auto Clicker** (Auto Clicker 4 style): click / double-click / long-press / swipe steps, per-step delay, button and jitter, endless or fixed cycles
-- **Render-ready** — Dockerfile + Blueprint included
+A full Linux desktop (Xvfb + fluxbox + **real Chromium**) streamed to any browser via **noVNC** — like RDP in a tab. Deployable to **Render** in a few clicks.
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/backbenchergg-ai/Cloud_device)
+- **Everything is touchable** — the whole desktop framebuffer is streamed; taps, drags, scroll and the on-screen keyboard work everywhere (this fixes the old version where only the URL bar worked).
+- **Google login that sticks** — Chromium's profile lives on the persistent disk; sign in once, stay signed in.
+- **Settable auto clicker** — desktop-level clicking at any screen position, on a schedule, with stop limits.
+- **One password** for the whole desktop (`ACCESS_PASSWORD`).
 
-## Deploy on Render
+## Deploy to Render — step by step
 
 ### Option A — Blueprint (easiest)
-1. Click the **Deploy to Render** button above (or: Render Dashboard → **New +** → **Blueprint** → select this repo).
-2. Confirm the plan (**free**) and click **Apply**.
-3. First build takes 5–10 minutes (Chromium + system deps are downloaded during the build).
-4. Open your service URL — the cloud browser loads with Google on screen.
 
-### Option B — Manual Web Service
-1. Render Dashboard → **New +** → **Web Service** → connect this repo.
-2. **Runtime:** Docker. **Plan:** Free (or higher).
-3. Click **Create Web Service**.
+1. Go to [dashboard.render.com](https://dashboard.render.com) → **New +** → **Blueprint**.
+2. Pick this repository (`Cloud_device`). Render reads `render.yaml` automatically.
+3. When prompted, set the **`ACCESS_PASSWORD`** secret — make it strong, this unlocks your desktop.
+4. Click **Apply**. First build takes ~4–6 minutes (installs the desktop stack).
+5. Open your service URL → sign in with the password → the desktop appears with Chromium already open.
 
-### Environment variables (Render → Environment)
-| Key | Default | What it does |
-|---|---|---|
-| `VIEWPORT_WIDTH` | `1920` | Cloud browser screen width |
-| `VIEWPORT_HEIGHT` | `1080` | Cloud browser screen height |
-| `MAX_SESSIONS` | `1` | Max parallel browser sessions (keep 1 on the free plan) |
-| `JPEG_QUALITY` | `65` | Stream quality (30–90). Lower = smoother on slow networks |
-| `IDLE_SESSION_MS` | `900000` | Close an idle browser after this many ms (frees RAM) |
-| `BASIC_AUTH_USER` / `BASIC_AUTH_PASS` | *(off)* | Set both to password-protect the app |
+### Option B — Manual
 
-## Google login
-1. Open the app → click **Google Login** (or type `accounts.google.com`).
-2. Sign in inside the streamed screen — keyboard capture is on by default.
-3. If Google shows a captcha / "unusual traffic", solve it right on the streamed screen — it is a real browser, so this works. Cloud IPs sometimes trigger this; it is normal for every cloud browser.
-4. Your login stays in the browser profile for the session. **Note:** on the **free** plan the disk is ephemeral — after a redeploy/restart you may need to sign in again. For a permanent login session, upgrade to a paid plan and uncomment the `disk:` block in `render.yaml` (profile is stored at `/app/data/profiles`).
+1. Render Dashboard → **New +** → **Web Service**.
+2. Connect GitHub and pick this repository.
+3. **Runtime:** Docker (the Dockerfile is detected automatically).
+4. **Instance type:** Free works for testing; **Starter** is smoother and is required for the persistent disk (Google login across redeploys).
+5. Add environment variables (at minimum `ACCESS_PASSWORD`).
+6. **Create Web Service** and wait for the build.
 
-## Auto Clicker (Auto Clicker 4 style)
-1. Set the default **delay after each step**, then click **Pick point on screen** and click any place on the streamed screen — a step is added. Repeat to build a multi-point sequence.
-2. Each step can be **click / double / longpress / swipe** (for swipe fill X2, Y2 and duration), each with its own delay, mouse button (left/right/middle) and random **jitter** in pixels.
-3. Set **Cycles** (0 = endless) and press **Start Auto Clicker**. The sequence runs **on the server** — you can close your browser tab and it keeps clicking until you press Stop (or the service restarts).
-4. **Stop** ends it anytime.
+### Option C — Render CLI
 
-## Text & keyboard
-- Keyboard capture is on by default: what you type goes to the cloud browser. Typing in the address bar targets the address bar, as usual.
-- The **Text helper** box sends any text (Bangla/Unicode works) into the focused field of the remote page — handy for Bangla typing or long pastes.
-
-## Honest limitations (please read)
-- **Render runs Linux containers only.** A full **Windows RDP** (a real Windows desktop) is **not possible on Render** — that needs a Windows VPS (Azure, AWS, Contabo, etc.). This app gives you the closest thing Render allows: full remote control of a real desktop-class browser, RDP-style, streamed to you.
-- **Free plan = 512 MB RAM.** Chromium runs, but heavy sites can be slow. For stability use `JPEG_QUALITY=50` and keep `MAX_SESSIONS=1`; upgrade the plan for daily heavy use.
-- The auto clicker clicks inside the same browser session you see — it cannot click outside the browser.
-
-## Local development (optional)
 ```bash
-npm install
-npx playwright install chromium   # one time
-npm start                         # http://localhost:10000
+npm i -g @renderinc/cli
+render login
+render blueprint launch
 ```
 
-## Tech
-Node.js + Express + Playwright (Chromium) + ws.
-Screen streaming via Chrome DevTools Protocol screencast; mouse/keyboard via Playwright input APIs; auto clicker runs server-side.
+### Environment variables
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `PORT` | `10000` | Set by Render automatically. |
+| `ACCESS_PASSWORD` | *(empty)* | Password gate for the desktop + panel. **Always set it.** |
+| `SCREEN_WIDTH` / `SCREEN_HEIGHT` | `1280` / `720` | Virtual desktop resolution. 1280×720 is fastest on free plan. |
+| `DATA_DIR` | `/data` | Where the Chromium profile lives. Keep it on the disk mount. |
+
+## How to use
+
+1. **Open the service URL** → desktop loads full-screen, Chromium already open. Tap anything — it just works.
+2. **Type / search**: tap Chromium's address bar directly, or use noVNC's on-screen keyboard (left toolbar button on mobile). Physical keyboards work too.
+3. **Google login**: go to `accounts.google.com` inside the desktop, sign in once — the session persists on disk (`/data/chrome-profile`).
+4. **Control panel** at `/panel` (open it in a second tab):
+   - *Go to URL* — type an address, it opens in the desktop browser for you.
+   - *Auto Clicker* — set X/Y position, interval, single/double, left/right, optional "stop after N clicks" (0 = run forever). Up to 3 clickers at once.
+   - *Restart Chromium* — one tap if the browser ever freezes.
+5. noVNC side menu (left edge) has: clipboard, fullscreen, on-screen keyboard, quality settings.
+
+## Google login persistence
+
+- **Paid plan + disk** (`render.yaml` has the commented `disk:` block): profile persists on `/data` → logins survive restarts **and** deploys. Uncomment the disk block and switch `plan` to `starter`.
+- **Free plan**: no disk — every restart/redeploy resets the profile, so you log in again.
+
+Cloud-IP tips for Google sign-in: the browser here is a real headful Chromium on a desktop (not headless automation), which avoids most "browser not secure" blocks. If Google shows "unusual traffic", wait a bit and retry; complete sign-in once and it stays.
+
+## Auto clicker details
+
+- Clicks are sent at the **desktop level** (xdotool), so they work on any app — browser, dialogs, anywhere.
+- Screen coordinates are 1280×720 by default (matches `SCREEN_WIDTH`/`SCREEN_HEIGHT`).
+- Interval minimum 100 ms; unlimited runs are stopped manually from the panel.
+- Multiple clickers (up to 3) can run simultaneously — set different X/Y targets for multi-point clicking.
+
+## Running locally
+
+```bash
+docker build -t cloud-device .
+docker run -p 10000:10000 -v "$PWD/data:/data" -e ACCESS_PASSWORD=secret123 cloud-device
+# open http://localhost:10000
+```
+
+## Architecture
+
+```
+Your browser ──► Node control server (port 10000, password-gated)
+                  ├── noVNC viewer (static) ──── WebSocket /websockify ──┐
+                  ├── panel (URL bar, auto clicker API)                 │ TCP
+                  └── xdotool clicks / URL typing                       ▼
+                                                        x11vnc (:5900, localhost only)
+                                                              ▼
+                              Xvfb virtual display :0  ◄── fluxbox ◄── Chromium (profile on /data)
+```
+
+- Render exposes only **one port** — the Node server bridges the browser's WebSocket to the internal VNC server, so everything runs through `https://your-app.onrender.com`.
+- `supervisord` keeps all five processes (Xvfb, fluxbox, Chromium, x11vnc, Node) alive; Chromium restarts itself if it crashes.
+
+## Security notes
+
+- **Always set `ACCESS_PASSWORD`** — anyone with the URL could otherwise use your desktop and its logged-in sessions.
+- x11vnc listens on localhost only; the only way in is through the password-checked Node server.
+- The password cookie is HMAC-derived and `HttpOnly`.
+
+## Free plan notes
+
+- 512 MB RAM: fine for one Chromium with a few tabs; heavy sites may feel slow.
+- Free services sleep after ~15 min idle — opening the URL wakes them (~30 s).
+- For 24/7 + persistent Google login: **Starter plan + 1 GB disk**.

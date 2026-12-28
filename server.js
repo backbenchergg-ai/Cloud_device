@@ -1,499 +1,327 @@
 'use strict';
 
 /**
- * Cloud Device — cloud browser (RDP-style control of a real Chromium)
- * + Google login support (persistent profile) + Android-style multi-point auto clicker.
+ * Cloud Device v2 — Virtual RDP
+ * A full Linux desktop (Xvfb + fluxbox + Chromium) streamed to the browser
+ * with noVNC. Every touch / click / scroll / keypress works anywhere on the
+ * screen, exactly like RDP — VNC does the input mapping natively.
  *
- * Streaming: Chrome DevTools Protocol screencast -> JPEG frames over WebSocket.
- * Input: mouse/keyboard forwarded from the web UI to the remote page.
+ * This server:
+ *   - serves noVNC (the desktop viewer) at /
+ *   - bridges the browser WebSocket (/websockify) to the local VNC server :5900
+ *   - serves a control panel at /panel (URL bar, auto clicker, restart)
+ *   - keeps everything behind one password (ACCESS_PASSWORD)
  */
 
-const express = require('express');
 const http = require('http');
+const net = require('net');
 const path = require('path');
 const fs = require('fs');
-const crypto = require('crypto');
+const { execFile } = require('child_process');
+const express = require('express');
 const { WebSocketServer } = require('ws');
-const { chromium } = require('playwright');
 
-// ---------- config ----------
-const PORT = parseInt(process.env.PORT || '10000', 10);
-const PROFILE_DIR = process.env.PROFILE_DIR || path.join(__dirname, 'data', 'profiles');
-const VIEWPORT = {
-  width: Math.min(3840, Math.max(320, parseInt(process.env.VIEWPORT_WIDTH || '1920', 10))),
-  height: Math.min(2160, Math.max(240, parseInt(process.env.VIEWPORT_HEIGHT || '1080', 10)))
-};
-const MAX_SESSIONS = parseInt(process.env.MAX_SESSIONS || '1', 10);
-const IDLE_SESSION_MS = parseInt(process.env.IDLE_SESSION_MS || '900000', 10);
-const JPEG_QUALITY = Math.min(90, Math.max(30, parseInt(process.env.JPEG_QUALITY || '65', 10)));
-const BASIC_USER = process.env.BASIC_AUTH_USER || '';
-const BASIC_PASS = process.env.BASIC_AUTH_PASS || '';
-const AUTH_ON = Boolean(BASIC_USER && BASIC_PASS);
+const auth = require('./src/auth');
 
 const app = express();
-app.use(express.json({ limit: '256kb' }));
 app.disable('x-powered-by');
+app.use(express.json({ limit: '256kb' }));
 
-// ---------- auth ----------
-function checkBasic(req) {
-  if (!AUTH_ON) return true;
-  const hdr = req.headers.authorization || '';
-  if (hdr.startsWith('Basic ')) {
-    try {
-      const decoded = Buffer.from(hdr.slice(6), 'base64').toString('utf8');
-      const idx = decoded.indexOf(':');
-      return decoded.slice(0, idx) === BASIC_USER && decoded.slice(idx + 1) === BASIC_PASS;
-    } catch (e) { return false; }
-  }
-  return false;
-}
+const NOVNC_DIR = process.env.NOVNC_DIR || '/usr/share/novnc';
+const DISPLAY = process.env.DISPLAY || ':0';
+const SCREEN_W = parseInt(process.env.SCREEN_WIDTH || '1280', 10);
+const SCREEN_H = parseInt(process.env.SCREEN_HEIGHT || '720', 10);
 
-app.use((req, res, next) => {
-  if (req.path === '/healthz') return next();
-  if (checkBasic(req)) return next();
-  res.setHeader('WWW-Authenticate', 'Basic realm="cloud-device"');
-  res.status(401).send('Authentication required. Set BASIC_AUTH_USER and BASIC_AUTH_PASS in Render, or remove them.');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const wrap = (fn) => async (req, res) => {
+  try { res.json(await fn(req, res)); }
+  catch (e) { res.status(400).json({ error: String(e.message || e) }); }
+};
+
+/* ---------------- login page ---------------- */
+
+const LOGIN_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in — Virtual RDP</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+       background:#0d1117;color:#e6e9f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .card{background:#161b26;border:1px solid #2a3142;border-radius:14px;padding:32px;width:min(340px,90vw)}
+  h1{font-size:18px;margin:0 0 4px}p{margin:0 0 18px;color:#8b93a7;font-size:13px}
+  input{width:100%;box-sizing:border-box;background:#1c2230;color:#e6e9f0;border:1px solid #2a3142;
+        border-radius:10px;padding:12px;font-size:15px}
+  button{width:100%;margin-top:14px;background:#4f8cff;border:0;border-radius:10px;
+         padding:12px;color:#fff;font-size:15px;font-weight:600;cursor:pointer}
+  .err{color:#ff6b6b;font-size:13px;min-height:18px;margin-top:10px}
+</style></head>
+<body><div class="card">
+  <h1>Virtual RDP</h1><p>Enter the access password to open the desktop.</p>
+  <form id="f"><input id="p" type="password" placeholder="Access password" autofocus autocomplete="current-password">
+  <button type="submit">Sign in</button><div class="err" id="e"></div></form>
+</div>
+<script>
+document.getElementById('f').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const r = await fetch('/api/login', { method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ password: document.getElementById('p').value }) });
+  if (r.ok) location.href = '/';
+  else document.getElementById('e').textContent = 'Wrong password';
+});
+</script></body></html>`;
+
+app.get('/login', (req, res) => {
+  if (!auth.isEnabled()) return res.redirect('/');
+  res.type('html').send(LOGIN_PAGE);
+});
+app.post('/api/login', auth.loginHandler);
+
+/* Render health check — must stay public */
+app.get('/healthz', (req, res) => res.json({ ok: true, uptime: Math.round(process.uptime()) }));
+
+/* ---------------- auth gate for everything below ---------------- */
+
+app.use(auth.middleware);
+
+/* ---------------- routes ---------------- */
+
+// Root = the full desktop, full screen, auto-connecting, touch friendly.
+app.get('/', (req, res) => {
+  res.redirect('/vnc.html?autoconnect=true&reconnect=true&reconnect_delay=2000&resize=scale&path=websockify');
 });
 
-// one-time tokens so the browser tab can open an authenticated WebSocket
-const tokens = new Map();
-app.get('/api/token', (req, res) => {
-  const tk = crypto.randomBytes(24).toString('hex');
-  tokens.set(tk, Date.now() + 60000);
-  res.json({ token: tk });
-});
-
-app.get('/healthz', (req, res) => res.json({ ok: true, sessions: sessions.size, viewport: VIEWPORT }));
+app.get('/panel', (req, res) => res.sendFile(path.join(__dirname, 'public', 'panel.html')));
 
 app.get('/api/status', (req, res) => {
+  const clickers = [...clickers.values()];
   res.json({
     ok: true,
-    viewport: VIEWPORT,
-    maxSessions: MAX_SESSIONS,
-    sessions: [...sessions.keys()],
-    auto: Object.fromEntries([...sessions.entries()].map(([id, s]) => [id, s.auto ? { running: true, clicks: s.auto.clicks } : { running: false }]))
+    screen: { width: SCREEN_W, height: SCREEN_H },
+    uptime: Math.round(process.uptime()),
+    clickersRunning: clickers.filter((c) => c.running).length,
+    auth: auth.isEnabled() ? 'password' : 'off'
   });
 });
 
-app.post('/api/session/:id/autoclicker', async (req, res) => {
-  try {
-    const s = await getSession(req.params.id);
-    startAuto(s, req.body || {});
-    res.json({ ok: true });
-  } catch (e) {
-    res.status(400).json({ ok: false, error: e.message });
-  }
-});
-
-app.delete('/api/session/:id/autoclicker', async (req, res) => {
-  const s = sessions.get(req.params.id);
-  if (s) stopAuto(s);
-  res.json({ ok: true });
-});
-
+/* static: our panel + the noVNC client (installed by the Docker image) */
 app.use(express.static(path.join(__dirname, 'public')));
-
-// ---------- browser sessions ----------
-const sessions = new Map();
-
-function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-function safeName(id) { return String(id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'main'; }
-function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
-
-function broadcast(sessionId, msg) {
-  const s = sessions.get(sessionId);
-  if (!s) return;
-  let raw;
-  try { raw = JSON.stringify(msg); } catch (e) { return; }
-  for (const ws of s.watchers) {
-    if (ws.readyState === 1) { try { ws.send(raw); } catch (e) { /* ignore */ } }
-  }
+if (fs.existsSync(NOVNC_DIR)) {
+  app.use(express.static(NOVNC_DIR));
 }
 
-function sendErr(ws, message) {
-  try { ws.send(JSON.stringify({ t: 'error', message: String(message || 'error') })); } catch (e) { /* ignore */ }
-}
+/* ---------------- xdotool helpers (drive the real desktop) ---------------- */
 
-function normalizeUrl(input) {
-  let u = String(input || '').trim();
-  if (!u) return 'https://www.google.com';
-  if (/^(https?:\/\/|about:|data:|file:)/i.test(u)) return u;
-  if (!u.includes(' ') && /^[\w-]+(\.[\w-]+)+(:\d+)?([\/?#]\S*)?$/.test(u)) return 'https://' + u;
-  return 'https://www.google.com/search?q=' + encodeURIComponent(u);
-}
-
-async function getSession(id) {
-  const existing = sessions.get(id);
-  if (existing) return existing;
-  if (sessions.size >= MAX_SESSIONS) throw new Error('Session limit reached (MAX_SESSIONS=' + MAX_SESSIONS + '). Wait for idle sessions to close.');
-
-  const userDataDir = path.join(PROFILE_DIR, safeName(id));
-  fs.mkdirSync(userDataDir, { recursive: true });
-
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    headless: true,
-    viewport: VIEWPORT,
-    locale: 'en-US',
-    args: [
-      '--disable-blink-features=AutomationControlled',
-      '--no-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--mute-audio',
-      '--force-device-scale-factor=1'
-    ]
+function xdo(args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    execFile('xdotool', args, { env: Object.assign({}, process.env, { DISPLAY: DISPLAY }), timeout: timeoutMs || 15000 },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error(String(stderr || err.message).split('\n')[0]));
+        resolve(String(stdout || ''));
+      });
   });
+}
 
-  const page = context.pages()[0] || await context.newPage();
-  const s = { id: id, context: context, page: page, cdp: null, watchers: new Set(), auto: null, created: Date.now(), lastActive: Date.now() };
-  sessions.set(id, s);
-
+async function focusChromium() {
   try {
-    await context.addInitScript(() => {
-      Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-    });
-  } catch (e) { /* ignore */ }
-
-  context.on('close', () => { stopAuto(s); sessions.delete(id); });
-  context.on('page', (p) => {
-    if (!p.isClosed() && p !== s.page) switchToPage(s, p).catch(() => {});
-  });
-
-  await wireScreencast(s, page);
-
-  page.goto('https://www.google.com', { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {});
-  return s;
+    await xdo(['search', '--onlyvisible', '--class', '.*hromium.*', 'windowactivate', '--sync']);
+  } catch (e) { /* window may not exist yet — keys will go to whatever has focus */ }
 }
 
-async function wireScreencast(s, page) {
-  if (s.cdp) {
-    try { await s.cdp.send('Page.stopScreencast'); } catch (e) { /* ignore */ }
-    try { await s.cdp.detach(); } catch (e) { /* ignore */ }
+// xdotool key names differ slightly from common names
+function keySym(name) {
+  const map = {
+    enter: 'Return', backspace: 'BackSpace', esc: 'Escape', escape: 'Escape',
+    up: 'Up', down: 'Down', left: 'Left', right: 'Right',
+    pageup: 'Page_Up', pagedown: 'Page_Down', home: 'Home', end: 'End',
+    space: 'space', tab: 'Tab', delete: 'Delete'
+  };
+  return map[String(name).toLowerCase()] || String(name);
+}
+
+/* ---------------- API: remote control ---------------- */
+
+// Open a URL: types it into Chromium's address bar and presses Enter.
+app.post('/api/nav', wrap(async (req) => {
+  let url = String((req.body || {}).url || '').trim();
+  if (!url) throw new Error('URL is required');
+  if (!/^(https?:\/\/|about:)/i.test(url) && !/^[\w-]+(\.[\w-]+)+/.test(url) && !url.includes(' ')) url = 'https://' + url;
+  if (url.includes(' ') && !/^https?:/i.test(url)) {
+    url = 'https://www.google.com/search?q=' + encodeURIComponent(url);
   }
-  s.page = page;
-  s.cdp = await s.context.newCDPSession(page);
+  await focusChromium();
+  await xdo(['key', '--clearmodifiers', 'ctrl+l']);
+  await sleep(400);
+  await xdo(['type', '--delay', '20', '--', url]);
+  await sleep(250);
+  await xdo(['key', '--clearmodifiers', 'Return']);
+  return { ok: true, url: url };
+}));
 
-  s.cdp.on('Page.screencastFrame', async (frame) => {
-    const meta = frame.metadata || {};
-    broadcast(s.id, { t: 'frame', data: frame.data, w: meta.deviceWidth || VIEWPORT.width, h: meta.deviceHeight || VIEWPORT.height });
-    try { await s.cdp.send('Page.screencastFrameAck', { sessionId: frame.sessionId }); } catch (e) { /* ignore */ }
-  });
+// Press a key (e.g. "Return", "BackSpace", "ctrl+t", "ctrl+w").
+app.post('/api/key', wrap(async (req) => {
+  const raw = String((req.body || {}).key || '').trim();
+  if (!raw || raw.length > 40 || /[;&|`$]/.test(raw)) throw new Error('Invalid key');
+  await focusChromium();
+  await xdo(['key', '--clearmodifiers', keySym(raw)]);
+  return { ok: true };
+}));
 
-  page.on('framenavigated', (f) => {
-    if (f === page.mainFrame()) broadcast(s.id, { t: 'info', url: page.url() });
-  });
-  page.once('close', () => {
-    if (s.page === page) handlePageClose(s, page).catch(() => {});
-  });
+// Single manual tap at desktop coordinates.
+app.post('/api/click', wrap(async (req) => {
+  const b = req.body || {};
+  const x = Math.max(0, Math.round(Number(b.x) || 0));
+  const y = Math.max(0, Math.round(Number(b.y) || 0));
+  if (x > SCREEN_W || y > SCREEN_H) throw new Error('Coordinates outside the screen');
+  await xdo(['mousemove', '--sync', String(x), String(y), 'click', b.button === 'right' ? '3' : '1']);
+  return { ok: true };
+}));
 
-  await s.cdp.send('Page.startScreencast', {
-    format: 'jpeg',
-    quality: JPEG_QUALITY,
-    maxWidth: VIEWPORT.width,
-    maxHeight: VIEWPORT.height,
-    everyNthFrame: 1
-  }).catch(() => {});
+// Restart Chromium if it ever freezes (supervisord relaunches it automatically).
+app.post('/api/restart-chrome', wrap(async () => {
+  await new Promise((resolve) => execFile('pkill', ['-f', 'chromium'], { timeout: 10000 }, () => resolve()));
+  await sleep(1500);
+  return { ok: true };
+}));
+
+/* ---------------- auto clicker (desktop-level, via xdotool) ---------------- */
+
+const clickers = new Map();
+const MAX_RUNNING = 3;
+
+function serialize(s) {
+  return {
+    id: s.id, name: s.name, x: s.x, y: s.y,
+    intervalMs: s.intervalMs, button: s.button, dbl: s.dbl,
+    max: s.max, running: s.running, clicks: s.clicks,
+    lastError: s.lastError, stoppedReason: s.stoppedReason
+  };
 }
 
-async function switchToPage(s, page) {
-  if (!page || page.isClosed()) return;
-  await wireScreencast(s, page);
-  broadcast(s.id, { t: 'info', url: page.url() });
-}
+app.get('/api/clickers', (req, res) => res.json([...clickers.values()].map(serialize)));
 
-async function handlePageClose(s, closed) {
-  const others = s.context.pages().filter((p) => !p.isClosed() && p !== closed);
-  if (others.length) {
-    await switchToPage(s, others[others.length - 1]);
-    return;
+app.post('/api/clickers', wrap(async (req) => {
+  const b = req.body || {};
+  const s = {
+    id: Math.random().toString(36).slice(2, 10),
+    name: String(b.name || 'Clicker').slice(0, 60),
+    x: Math.max(0, Math.round(Number(b.x) || 0)),
+    y: Math.max(0, Math.round(Number(b.y) || 0)),
+    intervalMs: Math.min(3600000, Math.max(100, parseInt(b.intervalMs, 10) || 1000)),
+    button: b.button === 'right' ? 'right' : 'left',
+    dbl: !!b.dbl,
+    max: Math.max(0, parseInt(b.max, 10) || 0),
+    running: false, clicks: 0, timer: null,
+    lastError: null, stoppedReason: null, errors: 0
+  };
+  if (s.x > SCREEN_W || s.y > SCREEN_H) throw new Error('Coordinates outside the screen (' + SCREEN_W + 'x' + SCREEN_H + ')');
+  clickers.set(s.id, s);
+  return serialize(s);
+}));
+
+app.post('/api/clickers/:id/start', wrap(async (req) => {
+  const s = clickers.get(req.params.id);
+  if (!s) throw new Error('Clicker not found');
+  if (!s.running) {
+    const running = [...clickers.values()].filter((c) => c.running).length;
+    if (running >= MAX_RUNNING) throw new Error('Max ' + MAX_RUNNING + ' clickers running — stop one first');
+    startClicker(s);
   }
-  const fresh = await s.context.newPage().catch(() => null);
-  if (fresh) {
-    await wireScreencast(s, fresh);
-    broadcast(s.id, { t: 'info', url: fresh.url() });
-  } else {
-    stopAuto(s);
-    sessions.delete(s.id);
-    try { await s.context.close(); } catch (e) { /* ignore */ }
-  }
-}
+  return serialize(s);
+}));
 
-// ---------- mouse / keyboard ----------
-async function applyMouse(s, msg) {
-  const vp = s.page.viewportSize() || VIEWPORT;
-  const x = clamp(Math.round((Number(msg.x) || 0) * vp.width), 0, vp.width - 1);
-  const y = clamp(Math.round((Number(msg.y) || 0) * vp.height), 0, vp.height - 1);
-  const m = s.page.mouse;
-  const button = ['left', 'right', 'middle'].includes(msg.button) ? msg.button : 'left';
-  const clickCount = msg.clickCount === 2 ? 2 : 1;
-  switch (msg.act) {
-    case 'move': await m.move(x, y); break;
-    case 'down': await m.move(x, y); await m.down({ button: button, clickCount: clickCount }); break;
-    case 'up': await m.up({ button: button, clickCount: clickCount }); break;
-    case 'click': await m.move(x, y); await m.click(x, y, { button: button, clickCount: clickCount }); break;
-    case 'wheel': await m.wheel({ deltaX: Number(msg.dx) || 0, deltaY: Number(msg.dy) || 0 }); break;
-    default: throw new Error('unknown mouse act: ' + msg.act);
-  }
-}
+app.post('/api/clickers/:id/stop', wrap(async (req) => {
+  const s = clickers.get(req.params.id);
+  if (!s) throw new Error('Clicker not found');
+  stopClicker(s.id, 'stopped manually');
+  return serialize(s);
+}));
 
-// ---------- auto clicker (Auto Clicker 4 style: multi-step sequences) ----------
-function validateSteps(rawSteps) {
-  const list = Array.isArray(rawSteps) ? rawSteps.slice(0, 50) : [];
-  return list.map((st) => ({
-    action: ['click', 'double', 'longpress', 'swipe'].includes(st.action) ? st.action : 'click',
-    x: Math.round(Number(st.x) || 0),
-    y: Math.round(Number(st.y) || 0),
-    x2: Math.round(Number(st.x2) || 0),
-    y2: Math.round(Number(st.y2) || 0),
-    button: ['left', 'right', 'middle'].includes(st.button) ? st.button : 'left',
-    delayAfterMs: clamp(parseInt(st.delayAfterMs, 10) || 0, 0, 600000),
-    holdMs: clamp(parseInt(st.holdMs, 10) || 800, 50, 60000),
-    durationMs: clamp(parseInt(st.durationMs, 10) || 400, 50, 60000),
-    jitterPx: clamp(parseInt(st.jitterPx, 10) || 0, 0, 200)
-  }));
-}
+app.delete('/api/clickers/:id', wrap(async (req) => {
+  stopClicker(req.params.id);
+  clickers.delete(req.params.id);
+  return { ok: true };
+}));
 
-function sleepInterruptible(s, state, ms) {
-  return new Promise((resolve) => {
-    const t0 = Date.now();
-    const iv = setInterval(() => {
-      if (s.auto !== state || Date.now() - t0 >= ms) { clearInterval(iv); resolve(); }
-    }, 80);
-  });
-}
-
-async function runStep(s, st) {
-  const vp = s.page.viewportSize() || VIEWPORT;
-  const jx = st.jitterPx ? Math.round((Math.random() * 2 - 1) * st.jitterPx) : 0;
-  const jy = st.jitterPx ? Math.round((Math.random() * 2 - 1) * st.jitterPx) : 0;
-  const x = clamp(st.x + jx, 0, vp.width - 1);
-  const y = clamp(st.y + jy, 0, vp.height - 1);
-  const m = s.page.mouse;
-  switch (st.action) {
-    case 'click':
-      await m.move(x, y); await m.click(x, y, { button: st.button });
-      break;
-    case 'double':
-      await m.move(x, y); await m.click(x, y, { button: st.button, clickCount: 2 });
-      break;
-    case 'longpress':
-      await m.move(x, y); await m.down({ button: st.button });
-      await sleep(st.holdMs); await m.up({ button: st.button });
-      break;
-    case 'swipe': {
-      const x2 = clamp(st.x2 + jx, 0, vp.width - 1);
-      const y2 = clamp(st.y2 + jy, 0, vp.height - 1);
-      await m.move(x, y); await m.down({ button: st.button });
-      const n = Math.max(2, Math.ceil(st.durationMs / 25));
-      for (let k = 1; k <= n; k++) {
-        await m.move(x + ((x2 - x) * k) / n, y + ((y2 - y) * k) / n);
-        await sleep(st.durationMs / n);
-      }
-      await m.up({ button: st.button });
-      break;
-    }
-    default:
-      throw new Error('unknown action: ' + st.action);
-  }
-}
-
-function startAuto(s, cfg) {
-  stopAuto(s);
-  const steps = validateSteps(cfg.steps);
-  if (!steps.length) throw new Error('Add at least one step to the auto clicker.');
-  const cycles = clamp(parseInt(cfg.cycles, 10) || 0, 0, 1000000);
-  const state = { clicks: 0, cycle: 0 };
-  s.auto = state;
-  broadcast(s.id, { t: 'ac', running: true, total: steps.length, cycles: cycles, clicks: 0 });
-
-  (async () => {
-    let err = null;
+function startClicker(s) {
+  if (s.running) return;
+  s.running = true; s.clicks = 0; s.errors = 0;
+  s.lastError = null; s.stoppedReason = null;
+  const tick = async () => {
+    if (!s.running) return;
     try {
-      while (s.auto === state) {
-        for (let i = 0; i < steps.length && s.auto === state; i++) {
-          broadcast(s.id, { t: 'ac', running: true, step: i + 1, total: steps.length, cycle: state.cycle + 1, cycles: cycles, clicks: state.clicks });
-          await runStep(s, steps[i]);
-          state.clicks += 1;
-          if (steps[i].delayAfterMs) await sleepInterruptible(s, state, steps[i].delayAfterMs);
-        }
-        if (s.auto !== state) break;
-        state.cycle += 1;
-        if (cycles > 0 && state.cycle >= cycles) break;
-        if (steps.every((st) => !st.delayAfterMs)) await sleepInterruptible(s, state, 1000);
+      const btn = s.button === 'right' ? '3' : '1';
+      const args = ['mousemove', '--sync', String(s.x), String(s.y)];
+      if (s.dbl) args.push('click', '--repeat', '2', '--delay', '80', btn);
+      else args.push('click', btn);
+      await xdo(args, 10000);
+      s.clicks += 1; s.errors = 0; s.lastError = null;
+      if (s.max && s.clicks >= s.max) {
+        stopClicker(s.id, 'finished: ' + s.clicks + ' clicks');
+        return;
       }
-    } catch (e) { err = e; }
-    if (s.auto === state) {
-      s.auto = null;
-      broadcast(s.id, { t: 'ac', running: false, clicks: state.clicks, error: err ? err.message : undefined });
+    } catch (e) {
+      s.errors += 1;
+      s.lastError = String(e.message || e).slice(0, 200);
+      if (s.errors >= 5) {
+        stopClicker(s.id, 'stopped after repeated errors');
+        return;
+      }
     }
-  })();
+    if (!s.running) return;
+    s.timer = setTimeout(tick, s.intervalMs);
+  };
+  s.timer = setTimeout(tick, 0);
 }
 
-function stopAuto(s) {
-  if (!s || !s.auto) return;
-  const clicks = s.auto.clicks;
-  s.auto = null;
-  broadcast(s.id, { t: 'ac', running: false, clicks: clicks, stopped: true });
+function stopClicker(id, reason) {
+  const s = clickers.get(id);
+  if (!s) return;
+  if (s.timer) { clearTimeout(s.timer); s.timer = null; }
+  s.running = false;
+  if (reason) s.stoppedReason = String(reason).slice(0, 200);
 }
 
-// ---------- websocket ----------
+/* ---------------- WebSocket bridge: browser  <->  x11vnc :5900 ---------------- */
+
 const server = http.createServer(app);
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({
+  noServer: true,
+  handleProtocols: (protocols) => (protocols.has('binary') ? 'binary' : [...protocols][0] || false)
+});
 
 server.on('upgrade', (req, socket, head) => {
-  let ok = !AUTH_ON;
-  if (AUTH_ON) {
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const tk = url.searchParams.get('token');
-      if (tk && tokens.get(tk) > Date.now()) { tokens.delete(tk); ok = true; }
-      else ok = checkBasic(req);
-    } catch (e) { ok = false; }
-  }
-  if (!ok) {
+  if (!req.url.startsWith('/websockify')) { socket.destroy(); return; }
+  if (!auth.isAuthed(req)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
   }
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  wss.handleUpgrade(req, socket, head, (ws) => bridge(ws));
 });
 
-wss.on('connection', (ws, req) => {
-  let url;
-  try { url = new URL(req.url, 'http://localhost'); } catch (e) { ws.close(); return; }
-  const sessionId = url.searchParams.get('session') || 'main';
-  ws.isAlive = true;
-  ws.on('pong', () => { ws.isAlive = true; });
-
-  ws.on('message', async (raw) => {
-    let msg;
-    try { msg = JSON.parse(raw.toString()); } catch (e) { return; }
-    ws.isAlive = true;
-    try {
-      switch (msg.t) {
-        case 'attach': {
-          const s = await getSession(sessionId);
-          s.watchers.add(ws);
-          s.lastActive = Date.now();
-          ws.send(JSON.stringify({ t: 'info', url: s.page.url(), viewport: VIEWPORT, session: sessionId }));
-          await s.cdp.send('Page.startScreencast', { format: 'jpeg', quality: JPEG_QUALITY, maxWidth: VIEWPORT.width, maxHeight: VIEWPORT.height, everyNthFrame: 1 }).catch(() => {});
-          break;
-        }
-        case 'mouse': {
-          const s = sessions.get(sessionId);
-          if (!s) throw new Error('no session - send attach first');
-          s.lastActive = Date.now();
-          await applyMouse(s, msg);
-          break;
-        }
-        case 'key': {
-          const s = sessions.get(sessionId);
-          if (!s) break;
-          s.lastActive = Date.now();
-          const key = String(msg.key || '').slice(0, 40);
-          if (!key) break;
-          if (msg.act === 'down') await s.page.keyboard.down(key);
-          else await s.page.keyboard.up(key);
-          break;
-        }
-        case 'type': {
-          const s = sessions.get(sessionId);
-          if (!s) break;
-          s.lastActive = Date.now();
-          await s.page.keyboard.type(String(msg.text || '').slice(0, 5000), { delay: 12 });
-          break;
-        }
-        case 'insert': {
-          const s = sessions.get(sessionId);
-          if (!s) break;
-          s.lastActive = Date.now();
-          await s.page.keyboard.insertText(String(msg.text || '').slice(0, 20000));
-          break;
-        }
-        case 'nav': {
-          const s = sessions.get(sessionId);
-          if (!s) break;
-          s.lastActive = Date.now();
-          await s.page.goto(normalizeUrl(msg.url), { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {});
-          broadcast(sessionId, { t: 'info', url: s.page.url() });
-          break;
-        }
-        case 'back': { const s = sessions.get(sessionId); if (s) await s.page.goBack({ timeout: 60000 }).catch(() => {}); break; }
-        case 'forward': { const s = sessions.get(sessionId); if (s) await s.page.goForward({ timeout: 60000 }).catch(() => {}); break; }
-        case 'reload': { const s = sessions.get(sessionId); if (s) await s.page.reload({ waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {}); break; }
-        case 'home': {
-          const s = sessions.get(sessionId);
-          if (s) { await s.page.goto('https://www.google.com', { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {}); broadcast(sessionId, { t: 'info', url: s.page.url() }); }
-          break;
-        }
-        case 'google-login': {
-          const s = sessions.get(sessionId);
-          if (s) { await s.page.goto('https://accounts.google.com', { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {}); broadcast(sessionId, { t: 'info', url: s.page.url() }); }
-          break;
-        }
-        case 'autoclicker-start': {
-          const s = sessions.get(sessionId);
-          if (!s) throw new Error('no session - send attach first');
-          startAuto(s, msg.cfg || {});
-          break;
-        }
-        case 'autoclicker-stop': { const s = sessions.get(sessionId); if (s) stopAuto(s); break; }
-        default:
-          sendErr(ws, 'unknown message type: ' + msg.t);
-      }
-    } catch (e) {
-      sendErr(ws, e.message);
-    }
-  });
-
-  ws.on('close', () => {
-    const s = sessions.get(sessionId);
-    if (s) s.watchers.delete(ws);
-  });
-});
-
-// ---------- housekeeping ----------
-const heartbeat = setInterval(() => {
-  for (const [, s] of sessions) {
-    for (const w of [...s.watchers]) {
-      if (w.readyState !== 1) { s.watchers.delete(w); continue; }
-      if (!w.isAlive) { w.terminate(); s.watchers.delete(w); continue; }
-      w.isAlive = false;
-      try { w.ping(); } catch (e) { /* ignore */ }
-    }
-  }
-}, 30000);
-heartbeat.unref();
-
-const reaper = setInterval(() => {
-  const now = Date.now();
-  for (const [id, s] of [...sessions.entries()]) {
-    const hasLiveWatcher = [...s.watchers].some((w) => w.readyState === 1);
-    if (!hasLiveWatcher && now - s.lastActive > IDLE_SESSION_MS) {
-      console.log('[session ' + id + '] idle - closing browser (profile is kept)');
-      stopAuto(s);
-      sessions.delete(id);
-      s.context.close().catch(() => {});
-    }
-  }
-}, 60000);
-reaper.unref();
-
-async function shutdown() {
-  console.log('shutting down...');
-  for (const [, s] of [...sessions.entries()]) {
-    stopAuto(s);
-    try { await s.context.close(); } catch (e) { /* ignore */ }
-  }
-  sessions.clear();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 4000);
+function bridge(ws) {
+  const vnc = net.connect({ host: '127.0.0.1', port: 5900 });
+  vnc.setNoDelay(true);
+  vnc.on('data', (buf) => { if (ws.readyState === 1) { try { ws.send(buf, { binary: true }); } catch (e) {} } });
+  vnc.on('error', () => { try { ws.close(); } catch (e) {} });
+  vnc.on('close', () => { try { ws.close(); } catch (e) {} });
+  ws.on('message', (data) => { if (vnc.writable) vnc.write(data); });
+  ws.on('close', () => vnc.destroy());
+  ws.on('error', () => vnc.destroy());
 }
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-process.on('uncaughtException', (e) => console.error('uncaught:', e && e.message));
-process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e && (e.message || e)));
 
+/* ---------------- start ---------------- */
+
+const PORT = parseInt(process.env.PORT || '10000', 10);
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('Cloud Device running on port ' + PORT + ' (viewport ' + VIEWPORT.width + 'x' + VIEWPORT.height + ')');
+  console.log('[cloud-device] Virtual RDP control server on :' + PORT);
+  console.log('[cloud-device] desktop ' + SCREEN_W + 'x' + SCREEN_H + ' on display ' + DISPLAY);
+  console.log('[cloud-device] password protection: ' + (auth.isEnabled() ? 'ON' : 'OFF (set ACCESS_PASSWORD!)'));
 });
+
+process.on('SIGTERM', () => {
+  for (const id of [...clickers.keys()]) stopClicker(id, 'server stopping');
+  process.exit(0);
+});
+process.on('uncaughtException', (e) => console.error('[uncaught]', e && e.message));
+process.on('unhandledRejection', (e) => console.error('[unhandled]', e && (e.message || e)));
