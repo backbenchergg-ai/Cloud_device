@@ -21,6 +21,12 @@ const { execFile } = require('child_process');
 const express = require('express');
 
 const auth = require('./src/auth');
+const { createVncBridge, RFB_CLIENT_VERSION } = require('./src/vnc-bridge');
+
+if (process.env.NODE_ENV === 'production' && !process.env.ACCESS_PASSWORD) {
+  console.error('ACCESS_PASSWORD is required when NODE_ENV=production. Set it in Render before deploying.');
+  process.exit(1);
+}
 
 const app = express();
 app.disable('x-powered-by');
@@ -100,10 +106,23 @@ app.get('/panel', (req, res) => res.sendFile(path.join(__dirname, 'public', 'pan
 // Quick VNC reachability probe (127.0.0.1:5900)
 function probeVnc() {
   return new Promise((resolve) => {
-    const s = net.connect({ host: '127.0.0.1', port: 5900 });
-    const t = setTimeout(() => { s.destroy(); resolve(false); }, 800);
-    s.on('connect', () => { clearTimeout(t); s.destroy(); resolve(true); });
-    s.on('error', () => { clearTimeout(t); resolve(false); });
+    const socket = net.connect({ host: '127.0.0.1', port: 5900 });
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(false), 1500);
+    socket.setNoDelay(true);
+    socket.on('connect', () => socket.write(RFB_CLIENT_VERSION));
+    socket.on('data', (data) => {
+      if (data.toString('ascii').startsWith('RFB ')) finish(true);
+    });
+    socket.on('error', () => finish(false));
+    socket.on('close', () => finish(false));
   });
 }
 
@@ -355,59 +374,14 @@ function stopClicker(id, reason) {
   if (reason) s.stoppedReason = String(reason).slice(0, 200);
 }
 
-/* ---------------- WebSocket relay: browser  <->  x11vnc :5900 ---------------- */
+/* ---------------- WebSocket bridge: browser <-> x11vnc :5900 ---------------- */
 
-// Debian's x11vnc (0.9.16) is built with libvncserver websockets support and
-// treats EVERY incoming connection as a WebSocket client: it waits for the
-// browser's HTTP upgrade request instead of sending a raw RFB banner first.
-// So this relay does NOT terminate the WebSocket itself — it forwards the
-// browser's upgrade handshake (same key, same subprotocol) to x11vnc, then
-// pipes raw bytes both ways. noVNC effectively talks to x11vnc directly,
-// through this authenticated TCP relay — the same as the classic
-// "x11vnc -websockets + noVNC" setup.
+// Terminate the browser WebSocket here, then speak raw RFB over localhost.
+// The bridge sends the RFB client version immediately; this is important for
+// libvncserver's 100 ms connection-type probe and avoids silent disconnects.
 const server = http.createServer(app);
-
-server.on('upgrade', (req, socket, head) => {
-  if (!req.url.startsWith('/websockify')) { socket.destroy(); return; }
-  if (!auth.isAuthed(req)) {
-    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-    socket.destroy();
-    return;
-  }
-  const key = String(req.headers['sec-websocket-key'] || '');
-  const proto = String(req.headers['sec-websocket-protocol'] || 'binary');
-  // x11vnc's handshake parser REQUIRES an Origin (or Sec-WebSocket-Origin)
-  // header — without it the handshake fails with "incomplete client handshake".
-  const origin = String(req.headers['origin'] || req.headers['sec-websocket-origin'] || 'https://cloud-device.onrender.com');
-  const handshake =
-    'GET /websockify HTTP/1.1\r\n' +
-    'Host: 127.0.0.1:5900\r\n' +
-    'Origin: ' + origin + '\r\n' +
-    'Upgrade: websocket\r\n' +
-    'Connection: Upgrade\r\n' +
-    'Sec-WebSocket-Key: ' + key + '\r\n' +
-    'Sec-WebSocket-Version: 13\r\n' +
-    'Sec-WebSocket-Protocol: ' + proto + '\r\n' +
-    '\r\n';
-
-  const vnc = net.connect({ host: '127.0.0.1', port: 5900 }, () => {
-    vnc.write(handshake);
-    if (head && head.length) vnc.write(head);
-  });
-
-  // raw bidirectional relay: browser frames <-> x11vnc frames
-  socket.pipe(vnc);
-  vnc.pipe(socket);
-
-  const cleanup = () => {
-    try { socket.destroy(); } catch (e) {}
-    try { vnc.destroy(); } catch (e) {}
-  };
-  socket.on('error', cleanup);
-  socket.on('close', cleanup);
-  vnc.on('error', cleanup);
-  vnc.on('close', cleanup);
-});
+const vncBridge = createVncBridge({ auth, logger: console });
+server.on('upgrade', vncBridge.handleUpgrade);
 
 /* ---------------- start ---------------- */
 
@@ -420,6 +394,7 @@ server.listen(PORT, '0.0.0.0', () => {
 
 process.on('SIGTERM', () => {
   for (const id of [...clickers.keys()]) stopClicker(id, 'server stopping');
+  vncBridge.close();
   process.exit(0);
 });
 process.on('uncaughtException', (e) => console.error('[uncaught]', e && e.message));

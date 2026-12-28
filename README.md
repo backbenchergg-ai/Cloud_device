@@ -42,7 +42,7 @@ render blueprint launch
 | --- | --- | --- |
 | `PORT` | `10000` | Set by Render automatically. |
 | `ACCESS_PASSWORD` | *(empty)* | Password gate for the desktop + panel. **Always set it.** |
-| `SCREEN_WIDTH` / `SCREEN_HEIGHT` | `1280` / `720` | Virtual desktop resolution. 1280×720 is fastest on free plan. |
+| `SCREEN_WIDTH` / `SCREEN_HEIGHT` | `1024` / `576` | Virtual desktop resolution. The free-plan profile caps at 1024×576. |
 | `DATA_DIR` | `/data` | Where the Chromium profile lives. Keep it on the disk mount. |
 
 ## How to use
@@ -90,29 +90,33 @@ Your browser ──► Node control server (port 10000, password-gated)
                               Xvfb virtual display :0  ◄── fluxbox ◄── Chromium (profile on /data)
 ```
 
-- Render exposes only **one port** — the Node server bridges the browser's WebSocket to the internal VNC server, so everything runs through `https://your-app.onrender.com`.
+- Render exposes only **one port** — the Node server terminates the browser's WebSocket and forwards raw RFB bytes to the internal VNC server, so everything runs through `https://your-app.onrender.com`.
+- The bridge sends the RFB client version immediately on connection. This avoids libvncserver's silent-connection probe error and the noVNC "Connecting..."/reconnect loop.
 - `supervisord` keeps all five processes (Xvfb, fluxbox, Chromium, x11vnc, Node) alive; Chromium restarts itself if it crashes.
 
 ## Security notes
 
-- **Always set `ACCESS_PASSWORD`** — anyone with the URL could otherwise use your desktop and its logged-in sessions.
-- x11vnc listens on localhost only; the only way in is through the password-checked Node server.
+- **Always set `ACCESS_PASSWORD`** — production startup now refuses to run without it. Anyone with the URL could otherwise use your desktop and its logged-in sessions.
+- x11vnc listens on localhost only; the only way in is through the password-checked Node server and WebSocket bridge.
 - The password cookie is HMAC-derived and `HttpOnly`.
 
 ## Troubleshooting
 
 ### noVNC says "Failed to connect to server" / "noVNC encountered an error"
-The noVNC page loads fine, so the web server is OK — the **VNC server inside the container** is the one that is down. Check **Render → your service → Logs**:
+The noVNC page can load while the WebSocket/RFB connection is still failing. Check **Render → your service → Logs** and `/api/diag`:
 
-- `x11vnc` restart-looping or marked **FATAL** → the X display was not ready when it started (boot race) or memory ran out. The fixed `supervisord.conf` in this repo makes x11vnc / fluxbox / Chromium **wait for the X display socket and retry up to 20 times** — redeploy with it.
-- Processes dying randomly / "Out of memory" → the free plan (512 MB) is maxed out. Set `SCREEN_WIDTH=1024` and `SCREEN_HEIGHT=576` (Render → Environment) and/or upgrade to Starter. Chromium now also starts with low-memory flags (single renderer process, no site isolation, no GPU, small disk cache).
-- After every change: **Manual Deploy → Deploy latest commit**, then check that `/healthz` returns `{"ok":true}` before opening the desktop again.
+- `webSocketsHandshake: unknown connection error` → the bridge/probe connected silently. The current bridge sends `RFB 003.008` immediately and the status probe does the same; redeploy this version rather than the older raw-relay version.
+- `x11vnc` restart-looping or marked **FATAL** → the X display was not ready when it started (boot race) or memory ran out. `supervisord.conf` makes x11vnc / fluxbox / Chromium wait for the X display socket and retry.
+- Processes dying randomly / "Out of memory" → the free plan (512 MB) is maxed out. Set `SCREEN_WIDTH=1024` and `SCREEN_HEIGHT=576` (Render → Environment) and/or upgrade to Starter. Chromium also starts with low-memory flags.
+- After every change: **Manual Deploy → Deploy latest commit**, then check that `/healthz` returns `{"ok":true}` and `/api/status` reports `vnc:true` before opening the desktop again.
+
+Run the bridge regression tests with `npm test`.
 
 ### `/api/status` returns 500
 Fixed — a variable-shadowing bug in `server.js` crashed that endpoint. Redeploy with the updated file.
 
 ### The desktop opens without asking for a password
-That means `ACCESS_PASSWORD` is not set — **anyone with your URL can use your desktop and its Google session**. Set it in Render → Environment → `ACCESS_PASSWORD`, then redeploy.
+Production now refuses to start when `ACCESS_PASSWORD` is missing. Set it in **Render → Environment → `ACCESS_PASSWORD`**, then manually redeploy. Do not deploy an unprotected desktop.
 
 ## Free plan notes
 
