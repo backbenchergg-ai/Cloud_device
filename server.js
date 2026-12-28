@@ -376,9 +376,13 @@ server.on('upgrade', (req, socket, head) => {
   }
   const key = String(req.headers['sec-websocket-key'] || '');
   const proto = String(req.headers['sec-websocket-protocol'] || 'binary');
+  // x11vnc's handshake parser REQUIRES an Origin (or Sec-WebSocket-Origin)
+  // header — without it the handshake fails with "incomplete client handshake".
+  const origin = String(req.headers['origin'] || req.headers['sec-websocket-origin'] || 'https://cloud-device.onrender.com');
   const handshake =
     'GET /websockify HTTP/1.1\r\n' +
     'Host: 127.0.0.1:5900\r\n' +
+    'Origin: ' + origin + '\r\n' +
     'Upgrade: websocket\r\n' +
     'Connection: Upgrade\r\n' +
     'Sec-WebSocket-Key: ' + key + '\r\n' +
