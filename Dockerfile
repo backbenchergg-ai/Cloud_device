@@ -29,6 +29,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         procps \
     && rm -rf /var/lib/apt/lists/*
 
+# fbsetbg pops an xmessage dialog on the desktop at boot when no wallpaper app
+# exists — remove it so the desktop starts clean.
+RUN rm -f /usr/bin/fbsetbg
+
 WORKDIR /app
 
 COPY package.json ./

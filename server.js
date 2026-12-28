@@ -122,7 +122,7 @@ app.get('/api/status', wrap(async () => {
   };
 }));
 
-// Deep diagnostics: supervisor state, memory, top processes, real logs.
+// Deep diagnostics: supervisor state, memory, processes, real logs.
 function runCmd(cmd, args, timeoutMs) {
   return new Promise((resolve) => {
     execFile(cmd, args, { timeout: timeoutMs || 10000 }, (err, stdout, stderr) => {
@@ -134,16 +134,21 @@ function runCmd(cmd, args, timeoutMs) {
   });
 }
 
-app.get('/api/diag', wrap(async () => {
-  const [sup, ps] = await Promise.all([
-    runCmd('supervisorctl', ['-c', '/app/supervisord.conf', 'status']),
-    runCmd('ps', ['-eo', 'pid,rss,etime,args', '--sort=-rss'])
-  ]);
-  let logTail = '(no log file)';
+async function tailFile(p, n) {
   try {
-    const txt = await fs.promises.readFile('/tmp/supervisord.log', 'utf8');
-    logTail = txt.slice(-9000);
-  } catch (e) { logTail = '(log read failed: ' + e.message + ')'; }
+    const t = await fs.promises.readFile(p, 'utf8');
+    return t.slice(-n);
+  } catch (e) { return '(' + p + ': ' + e.message + ')'; }
+}
+
+app.get('/api/diag', wrap(async () => {
+  const [sup, ps, x11log, chrlog, suplog] = await Promise.all([
+    runCmd('supervisorctl', ['-c', '/app/supervisord.conf', 'status']),
+    runCmd('ps', ['-eo', 'pid,rss,etime,args', '--sort=-rss']),
+    tailFile('/tmp/x11vnc.log', 5000),
+    tailFile('/tmp/chromium.log', 3000),
+    tailFile('/tmp/supervisord.log', 4000)
+  ]);
   let mem = null;
   try {
     const mi = await fs.promises.readFile('/proc/meminfo', 'utf8');
@@ -159,7 +164,9 @@ app.get('/api/diag', wrap(async () => {
     supervisor: sup.out + (sup.err ? '\n[err] ' + sup.err : ''),
     mem: mem,
     psTop: ps.out.split('\n').slice(0, 14).join('\n'),
-    logTail: logTail
+    x11vncLog: x11log,
+    chromiumLog: chrlog,
+    logTail: suplog
   };
 }));
 
