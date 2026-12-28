@@ -12,10 +12,12 @@ services:
         sync: false          # Render prompts you — set a strong password!
       - key: DATA_DIR
         value: /data
+      # Light desktop for the FREE plan (512 MB). On Starter set
+      # SCREEN_PROFILE=full and raise width/height as you like.
       - key: SCREEN_WIDTH
-        value: "1280"
+        value: "1024"
       - key: SCREEN_HEIGHT
-        value: "720"
+        value: "576"
     # Google login stays saved across restarts and deploys ONLY with a
     # persistent disk. Disks need a paid plan — switch plan to "starter"
     # and uncomment the block below:

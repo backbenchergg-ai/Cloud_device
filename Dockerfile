@@ -1,9 +1,11 @@
 # Virtual RDP — full Linux desktop (Xvfb + fluxbox + Chromium) streamed via noVNC
+# Tuned for the Render FREE plan (512 MB): light boot, 16-bit color, delayed Chromium.
 FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    SCREEN_WIDTH=1280 \
-    SCREEN_HEIGHT=720 \
+    SCREEN_WIDTH=1024 \
+    SCREEN_HEIGHT=576 \
+    SCREEN_DEPTH=16 \
     DISPLAY=:0 \
     DATA_DIR=/data \
     NOVNC_DIR=/usr/share/novnc \
@@ -36,6 +38,9 @@ COPY server.js ./
 COPY src ./src
 COPY public ./public
 COPY supervisord.conf /app/supervisord.conf
+COPY start-desktop.sh /app/start-desktop.sh
+COPY start-chromium.sh /app/start-chromium.sh
+RUN chmod +x /app/start-desktop.sh /app/start-chromium.sh
 
 # Chromium profile lives here (mount a Render disk at /data to keep logins)
 RUN mkdir -p /data/chrome-profile /data/chrome-home

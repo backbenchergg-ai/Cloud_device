@@ -29,8 +29,14 @@ app.use(express.json({ limit: '256kb' }));
 
 const NOVNC_DIR = process.env.NOVNC_DIR || '/usr/share/novnc';
 const DISPLAY = process.env.DISPLAY || ':0';
-const SCREEN_W = parseInt(process.env.SCREEN_WIDTH || '1280', 10);
-const SCREEN_H = parseInt(process.env.SCREEN_HEIGHT || '720', 10);
+let SCREEN_W = parseInt(process.env.SCREEN_WIDTH || '1024', 10);
+let SCREEN_H = parseInt(process.env.SCREEN_HEIGHT || '576', 10);
+// Free-plan guard: keep the reported screen within the light desktop size.
+// start-desktop.sh caps the real Xvfb the same way; set SCREEN_PROFILE=full on a paid plan.
+if ((process.env.SCREEN_PROFILE || 'free') !== 'full') {
+  SCREEN_W = Math.min(SCREEN_W, 1024);
+  SCREEN_H = Math.min(SCREEN_H, 576);
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const wrap = (fn) => async (req, res) => {
@@ -92,16 +98,29 @@ app.get('/', (req, res) => {
 
 app.get('/panel', (req, res) => res.sendFile(path.join(__dirname, 'public', 'panel.html')));
 
-app.get('/api/status', (req, res) => {
+// Quick VNC reachability probe (127.0.0.1:5900)
+function probeVnc() {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: '127.0.0.1', port: 5900 });
+    const t = setTimeout(() => { s.destroy(); resolve(false); }, 800);
+    s.on('connect', () => { clearTimeout(t); s.destroy(); resolve(true); });
+    s.on('error', () => { clearTimeout(t); resolve(false); });
+  });
+}
+
+app.get('/api/status', wrap(async () => {
   const all = [...clickers.values()];
-  res.json({
+  const xSock = '/tmp/.X11-unix/X' + String(DISPLAY).replace(/^:/, '').split('.')[0];
+  return {
     ok: true,
     screen: { width: SCREEN_W, height: SCREEN_H },
     uptime: Math.round(process.uptime()),
+    x11: fs.existsSync(xSock),
+    vnc: await probeVnc(),
     clickersRunning: all.filter((c) => c.running).length,
     auth: auth.isEnabled() ? 'password' : 'off'
-  });
-});
+  };
+}));
 
 /* static: our panel + the noVNC client (installed by the Docker image) */
 app.use(express.static(path.join(__dirname, 'public')));
@@ -176,11 +195,19 @@ app.post('/api/click', wrap(async (req) => {
   return { ok: true };
 }));
 
-// Restart Chromium if it ever freezes (supervisord relaunches it automatically).
+// Restart Chromium if it ever freezes or went FATAL (supervisorctl works even then).
 app.post('/api/restart-chrome', wrap(async () => {
-  await new Promise((resolve) => execFile('pkill', ['-f', 'chromium'], { timeout: 10000 }, () => resolve()));
+  let via = 'supervisorctl';
+  const ok = await new Promise((resolve) => {
+    execFile('supervisorctl', ['-c', '/app/supervisord.conf', 'restart', 'chromium'],
+      { timeout: 20000 }, (err) => resolve(!err));
+  });
+  if (!ok) {
+    via = 'pkill';
+    await new Promise((resolve) => execFile('pkill', ['-f', 'chromium'], { timeout: 10000 }, () => resolve()));
+  }
   await sleep(1500);
-  return { ok: true };
+  return { ok: true, via: via };
 }));
 
 /* ---------------- auto clicker (desktop-level, via xdotool) ---------------- */
