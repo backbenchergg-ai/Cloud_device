@@ -122,6 +122,47 @@ app.get('/api/status', wrap(async () => {
   };
 }));
 
+// Deep diagnostics: supervisor state, memory, top processes, real logs.
+function runCmd(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs || 10000 }, (err, stdout, stderr) => {
+      resolve({
+        err: err ? String(err.message || err).split('\n')[0] : null,
+        out: String(stdout || '') + (stderr ? '\n[stderr] ' + String(stderr) : '')
+      });
+    });
+  });
+}
+
+app.get('/api/diag', wrap(async () => {
+  const [sup, ps] = await Promise.all([
+    runCmd('supervisorctl', ['-c', '/app/supervisord.conf', 'status']),
+    runCmd('ps', ['-eo', 'pid,rss,etime,args', '--sort=-rss'])
+  ]);
+  let logTail = '(no log file)';
+  try {
+    const txt = await fs.promises.readFile('/tmp/supervisord.log', 'utf8');
+    logTail = txt.slice(-9000);
+  } catch (e) { logTail = '(log read failed: ' + e.message + ')'; }
+  let mem = null;
+  try {
+    const mi = await fs.promises.readFile('/proc/meminfo', 'utf8');
+    const avail = mi.match(/MemAvailable:\s+(\d+) kB/);
+    const total = mi.match(/MemTotal:\s+(\d+) kB/);
+    mem = {
+      availableMB: avail ? Math.round(parseInt(avail[1], 10) / 1024) : null,
+      totalMB: total ? Math.round(parseInt(total[1], 10) / 1024) : null
+    };
+  } catch (e) {}
+  return {
+    ok: true,
+    supervisor: sup.out + (sup.err ? '\n[err] ' + sup.err : ''),
+    mem: mem,
+    psTop: ps.out.split('\n').slice(0, 14).join('\n'),
+    logTail: logTail
+  };
+}));
+
 /* static: our panel + the noVNC client (installed by the Docker image) */
 app.use(express.static(path.join(__dirname, 'public')));
 if (fs.existsSync(NOVNC_DIR)) {
