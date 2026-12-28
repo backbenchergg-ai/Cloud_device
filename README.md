@@ -99,6 +99,21 @@ Your browser ──► Node control server (port 10000, password-gated)
 - x11vnc listens on localhost only; the only way in is through the password-checked Node server.
 - The password cookie is HMAC-derived and `HttpOnly`.
 
+## Troubleshooting
+
+### noVNC says "Failed to connect to server" / "noVNC encountered an error"
+The noVNC page loads fine, so the web server is OK — the **VNC server inside the container** is the one that is down. Check **Render → your service → Logs**:
+
+- `x11vnc` restart-looping or marked **FATAL** → the X display was not ready when it started (boot race) or memory ran out. The fixed `supervisord.conf` in this repo makes x11vnc / fluxbox / Chromium **wait for the X display socket and retry up to 20 times** — redeploy with it.
+- Processes dying randomly / "Out of memory" → the free plan (512 MB) is maxed out. Set `SCREEN_WIDTH=1024` and `SCREEN_HEIGHT=576` (Render → Environment) and/or upgrade to Starter. Chromium now also starts with low-memory flags (single renderer process, no site isolation, no GPU, small disk cache).
+- After every change: **Manual Deploy → Deploy latest commit**, then check that `/healthz` returns `{"ok":true}` before opening the desktop again.
+
+### `/api/status` returns 500
+Fixed — a variable-shadowing bug in `server.js` crashed that endpoint. Redeploy with the updated file.
+
+### The desktop opens without asking for a password
+That means `ACCESS_PASSWORD` is not set — **anyone with your URL can use your desktop and its Google session**. Set it in Render → Environment → `ACCESS_PASSWORD`, then redeploy.
+
 ## Free plan notes
 
 - 512 MB RAM: fine for one Chromium with a few tabs; heavy sites may feel slow.

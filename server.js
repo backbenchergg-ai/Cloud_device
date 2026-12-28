@@ -93,12 +93,12 @@ app.get('/', (req, res) => {
 app.get('/panel', (req, res) => res.sendFile(path.join(__dirname, 'public', 'panel.html')));
 
 app.get('/api/status', (req, res) => {
-  const clickers = [...clickers.values()];
+  const all = [...clickers.values()];
   res.json({
     ok: true,
     screen: { width: SCREEN_W, height: SCREEN_H },
     uptime: Math.round(process.uptime()),
-    clickersRunning: clickers.filter((c) => c.running).length,
+    clickersRunning: all.filter((c) => c.running).length,
     auth: auth.isEnabled() ? 'password' : 'off'
   });
 });
