@@ -1,9 +1,5 @@
 node_modules/
-.playwright-browsers/
-.playwright/
+data/
 .env
-.env.*
-!.env.example
-npm-debug.log*
+*.log
 .DS_Store
-coverage/

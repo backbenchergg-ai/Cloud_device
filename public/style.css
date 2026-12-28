@@ -1,0 +1,50 @@
+:root { --bg:#0f1420; --panel:#161d2e; --line:#2a3550; --text:#e8ecf4; --muted:#8a94ad; --accent:#4f8cff; --ok:#38c172; --danger:#e5484d; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif; display: flex; flex-direction: column; }
+input, select, textarea, button { font: inherit; color: var(--text); background: #0c111c; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); }
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { border-color: var(--danger); color: var(--danger); }
+button.mini { padding: 2px 8px; font-size: 12px; }
+.topbar { display: flex; align-items: center; gap: 14px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.brand { font-weight: 700; font-size: 16px; }
+.brand .sub { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 6px; }
+.session-box { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.session-box input { width: 110px; padding: 4px 8px; }
+.conn { margin-left: auto; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.dot.on { background: var(--ok); }
+.dot.off { background: var(--danger); }
+.toolbar { display: flex; gap: 6px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+#urlBar { flex: 1; min-width: 220px; }
+.toolbar .google { border-color: #4e6ef2; color: #a8b7ff; }
+.layout { flex: 1; display: flex; min-height: 0; }
+.stage { flex: 1; min-width: 0; overflow: auto; background: #0a0e17; position: relative; display: flex; align-items: flex-start; justify-content: center; }
+#screen { width: 100%; max-width: 1920px; height: auto; display: block; cursor: crosshair; background: #000; }
+body.picking #screen { outline: 2px dashed var(--accent); }
+.stage-msg { position: absolute; top: 12px; left: 12px; background: rgba(10, 14, 23, .85); border: 1px solid var(--line); padding: 6px 10px; border-radius: 6px; color: var(--muted); font-size: 12px; max-width: 80%; }
+.panel { width: 320px; padding: 14px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; flex-shrink: 0; }
+.panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 18px 0 8px; }
+.panel h2:first-child { margin-top: 0; }
+.row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.row label { color: var(--muted); font-size: 12px; }
+.row.inline { flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row.btns { flex-direction: row; gap: 8px; }
+.row.btns button { flex: 1; }
+#defDelay, #acCycles { width: 120px; }
+#acSteps { max-height: 260px; overflow-y: auto; margin-bottom: 10px; }
+.step-row { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 8px; background: #0c111c; }
+.step-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.step-head b { font-size: 12px; color: var(--accent); }
+.step-head select { margin-left: auto; font-size: 12px; padding: 3px 6px; }
+.step-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.step-grid label { color: var(--muted); font-size: 11px; display: flex; flex-direction: column; gap: 2px; }
+.step-grid input { padding: 4px 6px; font-size: 12px; }
+.status { font-size: 12px; color: var(--muted); background: #0c111c; border: 1px solid var(--line); border-radius: 6px; padding: 8px; min-height: 36px; white-space: pre-wrap; }
+.chk { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+.chk input { width: auto; }
+.hint { padding: 8px 16px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); background: var(--panel); }
+@media (max-width: 900px) { .layout { flex-direction: column; overflow: auto; } .panel { width: 100%; border-left: 0; border-top: 1px solid var(--line); } .stage { min-height: 55vh; } }

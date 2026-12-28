@@ -1,21 +1,27 @@
+# Render Blueprint — Virtual RDP (full desktop + Chromium in your browser)
+# Deploy: Render Dashboard -> New + -> Blueprint -> pick this repository.
 services:
   - type: web
     name: cloud-device
-    runtime: node
+    runtime: docker
     plan: free
-    buildCommand: npm ci
-    startCommand: npm start
-    healthCheckPath: /api/health
+    healthCheckPath: /healthz
+    autoDeploy: true
     envVars:
-      - key: NODE_VERSION
-        value: 22.14.0
-      - key: NODE_ENV
-        value: production
-      - key: PORT
-        value: 10000
-      - key: CLOUD_DEVICE_CHROMIUM
-        value: packaged
-      # Render will ask for this value when the Blueprint is created.
-      # Never commit the password to Git.
-      - key: CLOUD_DEVICE_PASSWORD
-        sync: false
+      - key: ACCESS_PASSWORD
+        sync: false          # Render prompts you — set a strong password!
+      - key: DATA_DIR
+        value: /data
+      # Light desktop for the FREE plan (512 MB). On Starter set
+      # SCREEN_PROFILE=full and raise width/height as you like.
+      - key: SCREEN_WIDTH
+        value: "1024"
+      - key: SCREEN_HEIGHT
+        value: "576"
+    # Google login stays saved across restarts and deploys ONLY with a
+    # persistent disk. Disks need a paid plan — switch plan to "starter"
+    # and uncomment the block below:
+    # disk:
+    #   name: rdp-data
+    #   mountPath: /data
+    #   sizeGB: 1

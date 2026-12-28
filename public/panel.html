@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Control Panel — Virtual RDP</title>
+<style>
+  :root{--bg:#0d1117;--panel:#161b26;--border:#2a3142;--text:#e6e9f0;--muted:#8b93a7;--accent:#4f8cff;--ok:#3ecf8e;--danger:#ff6b6b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  header{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0}
+  header a{color:var(--accent);text-decoration:none;font-weight:600}
+  main{max-width:540px;margin:0 auto;padding:16px}
+  section{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:16px}
+  h2{margin:0 0 12px;font-size:15px}
+  label{display:block;color:var(--muted);font-size:12px;margin:10px 0 4px}
+  input,select{width:100%;background:#1c2230;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px;font-size:15px}
+  button{cursor:pointer;background:#1c2230;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 14px;font-size:14px}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;width:100%;margin-top:14px}
+  button.danger{color:var(--danger);border-color:var(--danger);background:transparent}
+  .row{display:flex;gap:8px}.row>*{flex:1}
+  .clicker{border:1px solid var(--border);border-radius:10px;padding:12px;margin-top:12px;background:#10141d}
+  .badge{font-size:10px;padding:2px 8px;border-radius:999px;background:#262d3d;color:var(--muted)}
+  .badge.on{background:rgba(62,207,142,.15);color:var(--ok)}
+  .meta{color:var(--muted);font-size:12px;margin-top:4px}
+  .err{color:var(--danger);font-size:12px;margin-top:6px}
+  .okmsg{color:var(--ok);font-size:12px;margin-top:6px}
+  .actions{display:flex;gap:8px;margin-top:10px}.actions button{flex:1;padding:8px}
+  .hint{color:var(--muted);font-size:12px;margin-top:10px}
+  .keys{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+  .keys button{padding:10px 16px;font-weight:600}
+</style>
+</head>
+<body>
+<header><strong>Virtual RDP — Panel</strong><a href="/">Open Desktop →</a></header>
+<main>
+
+  <section>
+    <h2>Go to URL</h2>
+    <form id="navForm">
+      <input id="navUrl" type="text" placeholder="google.com  or any address" autocomplete="off" inputmode="url">
+      <button class="primary" type="submit">Open in desktop browser</button>
+    </form>
+    <div class="hint">Types the address into Chromium's address bar on the remote desktop and presses Enter.</div>
+    <div id="navMsg"></div>
+    <div class="keys">
+      <button data-key="ctrl+t">＋Tab</button>
+      <button data-key="ctrl+w">✕Tab</button>
+      <button data-key="Return">Enter</button>
+      <button data-key="BackSpace">⌫ Back</button>
+      <button data-key="Escape">Esc</button>
+      <button data-key="ctrl+l">Address bar</button>
+      <button data-key="ctrl+r">Reload</button>
+    </div>
+    <div id="keyMsg"></div>
+  </section>
+
+  <section>
+    <h2>Auto Clicker</h2>
+    <form id="clForm">
+      <div class="row">
+        <div><label>X position</label><input id="clX" type="number" value="640"></div>
+        <div><label>Y position</label><input id="clY" type="number" value="360"></div>
+      </div>
+      <div class="row">
+        <div><label>Interval (ms)</label><input id="clInterval" type="number" value="1000" min="100"></div>
+        <div><label>Stop after N clicks (0 = never)</label><input id="clMax" type="number" value="0" min="0"></div>
+      </div>
+      <div class="row">
+        <div><label>Button</label><select id="clButton"><option value="left">Left</option><option value="right">Right</option></select></div>
+        <div><label>Click type</label><select id="clDbl"><option value="single">Single</option><option value="double">Double</option></select></div>
+      </div>
+      <label>Name</label><input id="clName" type="text" value="My clicker">
+      <button class="primary" type="submit">Save &amp; Start</button>
+    </form>
+    <div class="hint">Clicks at a fixed screen position (screen is 1280×720). Up to 3 clickers can run at the same time. Find X/Y by opening the desktop and estimating the position on the 1280×720 grid.</div>
+    <div id="clList"></div>
+  </section>
+
+  <section>
+    <h2>Desktop</h2>
+    <button id="btnRestart" style="width:100%">Restart Chromium (if the browser freezes)</button>
+    <div id="sysMsg"></div>
+    <div id="sysInfo" class="meta"></div>
+  </section>
+
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function post(url, body, method) {
+  const r = await fetch(url, {
+    method: method || (body ? 'POST' : 'GET'),
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (ch) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]));
+}
+
+/* ---------- URL bar ---------- */
+$('navForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('navMsg').textContent = '';
+  try {
+    await post('/api/nav', { url: $('navUrl').value });
+    $('navMsg').innerHTML = '<div class="okmsg">Opening ' + escapeHtml($('navUrl').value) + ' on the desktop…</div>';
+  } catch (err) {
+    $('navMsg').innerHTML = '<div class="err">' + escapeHtml(err.message) + '</div>';
+  }
+});
+
+/* ---------- quick keys ---------- */
+document.querySelectorAll('.keys button').forEach((b) => {
+  b.addEventListener('click', async () => {
+    try { await post('/api/key', { key: b.dataset.key }); } catch (err) {}
+  });
+});
+
+/* ---------- auto clicker ---------- */
+$('clForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const c = await post('/api/clickers', {
+      name: $('clName').value, x: $('clX').value, y: $('clY').value,
+      intervalMs: $('clInterval').value, max: $('clMax').value,
+      button: $('clButton').value, dbl: $('clDbl').value === 'double'
+    });
+    await post('/api/clickers/' + c.id + '/start');
+    await refresh();
+  } catch (err) { alert(err.message); }
+});
+
+$('btnRestart').addEventListener('click', async () => {
+  $('sysMsg').textContent = 'Restarting Chromium…';
+  try { await post('/api/restart-chrome'); $('sysMsg').textContent = 'Chromium restarted.'; }
+  catch (err) { $('sysMsg').textContent = err.message; }
+});
+
+const alertErr = (e) => alert(e.message || e);
+
+function render(list) {
+  const el = $('clList');
+  el.innerHTML = '';
+  list.forEach((c) => {
+    const d = document.createElement('div');
+    d.className = 'clicker';
+    d.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>${escapeHtml(c.name)}</strong><span class="badge ${c.running ? 'on' : ''}">${c.running ? 'RUNNING' : 'stopped'}</span>
+      </div>
+      <div class="meta">position (${c.x}, ${c.y}) · every ${c.intervalMs}ms · ${c.button} ${c.dbl ? 'double' : 'single'}</div>
+      <div class="meta">clicks: ${c.clicks}${c.max ? '/' + c.max : ' (unlimited)'}</div>
+      ${c.lastError ? '<div class="err">' + escapeHtml(c.lastError) + '</div>' : ''}
+      ${c.stoppedReason ? '<div class="okmsg">' + escapeHtml(c.stoppedReason) + '</div>' : ''}
+      <div class="actions">
+        <button data-a="${c.running ? 'stop' : 'start'}">${c.running ? 'Stop' : 'Start'}</button>
+        <button data-a="del" class="danger">Delete</button>
+      </div>`;
+    d.querySelector('[data-a="start"]').onclick = () => post('/api/clickers/' + c.id + '/start').then(refresh).catch(alertErr);
+    d.querySelector('[data-a="stop"]').onclick = () => post('/api/clickers/' + c.id + '/stop').then(refresh).catch(alertErr);
+    d.querySelector('[data-a="del"]').onclick = () => { if (confirm('Delete this clicker?')) post('/api/clickers/' + c.id, null, 'DELETE').then(refresh).catch(alertErr); };
+    el.appendChild(d);
+  });
+}
+
+async function refresh() {
+  try { render(await post('/api/clickers')); } catch (e) {}
+}
+setInterval(refresh, 1500);
+refresh();
+
+/* ---------- status ---------- */
+async function status() {
+  try {
+    const s = await post('/api/status');
+    $('sysInfo').textContent = 'Screen ' + s.screen.width + '×' + s.screen.height + ' · uptime ' + Math.round(s.uptime / 60) + ' min · clickers running: ' + s.clickersRunning;
+  } catch (e) {}
+}
+status();
+setInterval(status, 15000);
+</script>
+</body>
+</html>
