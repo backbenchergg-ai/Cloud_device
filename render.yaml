@@ -6,10 +6,12 @@ services:
     runtime: docker
     plan: free
     healthCheckPath: /healthz
-    autoDeploy: true
+    autoDeployTrigger: commit
     envVars:
+      # Generate a random secret when missing. To use your own password,
+      # set ACCESS_PASSWORD manually in Render → Environment.
       - key: ACCESS_PASSWORD
-        sync: false          # Render prompts you — set a strong password!
+        generateValue: true
       - key: DATA_DIR
         value: /data
       # Light desktop for the FREE plan (512 MB). On Starter set
