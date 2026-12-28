@@ -8,7 +8,7 @@
  *
  * This server:
  *   - serves noVNC (the desktop viewer) at /
- *   - bridges the browser WebSocket (/websockify) to the local VNC server :5900
+ *   - relays the browser WebSocket (/websockify) to the local VNC server :5900
  *   - serves a control panel at /panel (URL bar, auto clicker, restart)
  *   - keeps everything behind one password (ACCESS_PASSWORD)
  */
@@ -19,7 +19,6 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const express = require('express');
-const { WebSocketServer } = require('ws');
 
 const auth = require('./src/auth');
 
@@ -356,13 +355,17 @@ function stopClicker(id, reason) {
   if (reason) s.stoppedReason = String(reason).slice(0, 200);
 }
 
-/* ---------------- WebSocket bridge: browser  <->  x11vnc :5900 ---------------- */
+/* ---------------- WebSocket relay: browser  <->  x11vnc :5900 ---------------- */
 
+// Debian's x11vnc (0.9.16) is built with libvncserver websockets support and
+// treats EVERY incoming connection as a WebSocket client: it waits for the
+// browser's HTTP upgrade request instead of sending a raw RFB banner first.
+// So this relay does NOT terminate the WebSocket itself — it forwards the
+// browser's upgrade handshake (same key, same subprotocol) to x11vnc, then
+// pipes raw bytes both ways. noVNC effectively talks to x11vnc directly,
+// through this authenticated TCP relay — the same as the classic
+// "x11vnc -websockets + noVNC" setup.
 const server = http.createServer(app);
-const wss = new WebSocketServer({
-  noServer: true,
-  handleProtocols: (protocols) => (protocols.has('binary') ? 'binary' : [...protocols][0] || false)
-});
 
 server.on('upgrade', (req, socket, head) => {
   if (!req.url.startsWith('/websockify')) { socket.destroy(); return; }
@@ -371,19 +374,36 @@ server.on('upgrade', (req, socket, head) => {
     socket.destroy();
     return;
   }
-  wss.handleUpgrade(req, socket, head, (ws) => bridge(ws));
-});
+  const key = String(req.headers['sec-websocket-key'] || '');
+  const proto = String(req.headers['sec-websocket-protocol'] || 'binary');
+  const handshake =
+    'GET /websockify HTTP/1.1\r\n' +
+    'Host: 127.0.0.1:5900\r\n' +
+    'Upgrade: websocket\r\n' +
+    'Connection: Upgrade\r\n' +
+    'Sec-WebSocket-Key: ' + key + '\r\n' +
+    'Sec-WebSocket-Version: 13\r\n' +
+    'Sec-WebSocket-Protocol: ' + proto + '\r\n' +
+    '\r\n';
 
-function bridge(ws) {
-  const vnc = net.connect({ host: '127.0.0.1', port: 5900 });
-  vnc.setNoDelay(true);
-  vnc.on('data', (buf) => { if (ws.readyState === 1) { try { ws.send(buf, { binary: true }); } catch (e) {} } });
-  vnc.on('error', () => { try { ws.close(); } catch (e) {} });
-  vnc.on('close', () => { try { ws.close(); } catch (e) {} });
-  ws.on('message', (data) => { if (vnc.writable) vnc.write(data); });
-  ws.on('close', () => vnc.destroy());
-  ws.on('error', () => vnc.destroy());
-}
+  const vnc = net.connect({ host: '127.0.0.1', port: 5900 }, () => {
+    vnc.write(handshake);
+    if (head && head.length) vnc.write(head);
+  });
+
+  // raw bidirectional relay: browser frames <-> x11vnc frames
+  socket.pipe(vnc);
+  vnc.pipe(socket);
+
+  const cleanup = () => {
+    try { socket.destroy(); } catch (e) {}
+    try { vnc.destroy(); } catch (e) {}
+  };
+  socket.on('error', cleanup);
+  socket.on('close', cleanup);
+  vnc.on('error', cleanup);
+  vnc.on('close', cleanup);
+});
 
 /* ---------------- start ---------------- */
 
