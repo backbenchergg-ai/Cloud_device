@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Cloud Device — Cloud Browser + Auto Clicker</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Cloud Device <span class="sub">cloud browser · Google login · auto clicker</span></div>
+  <div class="session-box">
+    <span>Session</span>
+    <input id="sessionInput" value="main" spellcheck="false" />
+    <button id="btnSwitch">Switch</button>
+  </div>
+  <div class="conn"><span id="connDot" class="dot off"></span><span id="connText">Connecting…</span></div>
+</header>
+
+<nav class="toolbar">
+  <button id="btnBack" title="Back">Back</button>
+  <button id="btnFwd" title="Forward">Fwd</button>
+  <button id="btnReload" title="Reload">⟳</button>
+  <button id="btnHome" title="Google home">Home</button>
+  <input id="urlBar" placeholder="Type any website (example: youtube.com) or a search term, then press Enter" spellcheck="false" />
+  <button id="btnGo">Go</button>
+  <button id="btnGoogle" class="google">Google Login</button>
+</nav>
+
+<main class="layout">
+  <section class="stage">
+    <canvas id="screen" width="1280" height="800"></canvas>
+    <div id="stageMsg" class="stage-msg">Starting the cloud browser… first load takes a while.</div>
+  </section>
+
+  <aside class="panel">
+    <h2>Auto Clicker</h2>
+    <div class="row">
+      <label>Default delay after each step (ms)</label>
+      <input id="defDelay" type="number" value="500" min="0" />
+    </div>
+    <div class="row inline">
+      <button id="btnPick">Pick point on screen</button>
+      <button id="btnAddCursor">Add cursor pos</button>
+      <button id="btnClearSteps" class="danger">Clear</button>
+    </div>
+    <div id="acSteps"></div>
+    <div class="row">
+      <label>Cycles (0 = endless)</label>
+      <input id="acCycles" type="number" value="0" min="0" />
+    </div>
+    <div class="row btns">
+      <button id="acStart" class="primary">Start Auto Clicker</button>
+      <button id="acStop" class="danger">Stop</button>
+    </div>
+    <div id="acStatus" class="status">Idle — add at least one step, then Start.</div>
+
+    <h2>Text helper</h2>
+    <div class="row">
+      <textarea id="pasteBox" rows="3" placeholder="Type or paste text here (Bangla works) and press Send — it is typed into the focused field of the cloud browser"></textarea>
+      <button id="btnSendText" class="primary">Send text</button>
+    </div>
+
+    <h2>Keyboard</h2>
+    <label class="chk"><input type="checkbox" id="kbdOn" checked /> Send my keyboard to the cloud browser</label>
+  </aside>
+</main>
+
+<footer class="hint">Click inside the screen to control the remote browser · Sign in to Google once and it stays in this session profile · Auto clicker keeps running on the server even if you close this tab.</footer>
+
+<script src="client.js"></script>
+</body>
+</html>

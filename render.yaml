@@ -1,0 +1,25 @@
+# Render Blueprint — Cloud Device (cloud browser + auto clicker)
+# Deploy: Render Dashboard -> New + -> Blueprint -> pick this repository.
+services:
+  - type: web
+    name: cloud-device
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: VIEWPORT_WIDTH
+        value: "1920"
+      - key: VIEWPORT_HEIGHT
+        value: "1080"
+      - key: MAX_SESSIONS
+        value: "1"
+      - key: JPEG_QUALITY
+        value: "65"
+    # Google login stays saved across restarts only with a persistent disk.
+    # Disks need a paid plan - uncomment the block below and change plan to "starter"
+    # if you want the login session to survive redeploys:
+    # disk:
+    #   name: profiles
+    #   mountPath: /app/data
+    #   sizeGB: 1
