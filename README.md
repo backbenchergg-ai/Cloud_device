@@ -15,7 +15,7 @@ A full Linux desktop (Xvfb + fluxbox + **real Chromium**) streamed to any browse
 
 1. Go to [dashboard.render.com](https://dashboard.render.com) → **New +** → **Blueprint**.
 2. Pick this repository (`Cloud_device`). Render reads `render.yaml` automatically.
-3. When prompted, set the **`ACCESS_PASSWORD`** secret — make it strong, this unlocks your desktop.
+3. Render generates a random **`ACCESS_PASSWORD`** when the variable is missing. Review it in **Render → Environment**, or replace it with your own strong password before deploying.
 4. Click **Apply**. First build takes ~4–6 minutes (installs the desktop stack).
 5. Open your service URL → sign in with the password → the desktop appears with Chromium already open.
 
@@ -41,7 +41,7 @@ render blueprint launch
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PORT` | `10000` | Set by Render automatically. |
-| `ACCESS_PASSWORD` | *(empty)* | Password gate for the desktop + panel. **Always set it.** |
+| `ACCESS_PASSWORD` | Generated when missing | Password gate for the desktop + panel. Review or replace the generated value in Render. |
 | `SCREEN_WIDTH` / `SCREEN_HEIGHT` | `1024` / `576` | Virtual desktop resolution. The free-plan profile caps at 1024×576. |
 | `DATA_DIR` | `/data` | Where the Chromium profile lives. Keep it on the disk mount. |
 
@@ -116,7 +116,7 @@ Run the bridge regression tests with `npm test`.
 Fixed — a variable-shadowing bug in `server.js` crashed that endpoint. Redeploy with the updated file.
 
 ### The desktop opens without asking for a password
-Production now refuses to start when `ACCESS_PASSWORD` is missing. Set it in **Render → Environment → `ACCESS_PASSWORD`**, then manually redeploy. Do not deploy an unprotected desktop.
+Production now refuses to start when `ACCESS_PASSWORD` is missing. The Blueprint uses `generateValue: true` to create a random value when needed; for an existing manually configured Web Service, set it in **Render → Environment → `ACCESS_PASSWORD`**, then manually redeploy. Do not deploy an unprotected desktop.
 
 ## Free plan notes
 
