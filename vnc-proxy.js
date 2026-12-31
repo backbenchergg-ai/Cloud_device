@@ -1,18 +1,22 @@
 'use strict';
 
-/* Guard + diagnostic TCP proxy in front of x11vnc.
+/* Guard + diagnostic TCP proxy in front of x11vnc (v2).
  *
- * Why: libvncserver (Debian's x11vnc) closes ANY connection whose first 4
- * bytes are neither "RFB " nor "GET " — logging only
- * "webSocketsHandshake: invalid client header" — and never reveals the
- * sender. Something inside the container connects to :5900 every few
- * seconds and sends such garbage, and every clean client was being
- * starved. This proxy:
+ * Findings so far (live container):
+ *  - Render's platform port-scanner sends "HEAD / HTTP/1.1" to EVERY open
+ *    port every few seconds. libvncserver kills such connections with
+ *    "webSocketsHandshake: invalid client header" (first 4 bytes are not
+ *    "RFB " or "GET ").
+ *  - Debian's x11vnc with -localhost appears to bind ::1 only, so upstream
+ *    connects to 127.0.0.1 get ECONNREFUSED. v2 tries 127.0.0.1 first and
+ *    falls back to ::1 automatically, remembering what worked.
+ *
+ * Behavior:
  *   - listens on 127.0.0.1:5900 (all existing clients keep working)
- *   - forwards to the real x11vnc on 127.0.0.1:5901
- *   - resolves the PEER pid/comm from /proc at accept time
- *   - classifies the first bytes: RFB / GET / SILENT / GARBAGE
- *   - drops GARBAGE clients before they can reach (or disturb) x11vnc
+ *   - forwards to the real x11vnc on 5901 (auto v4/v6)
+ *   - resolves the PEER pid/comm from /proc at accept time (best effort)
+ *   - classifies first bytes: RFB / GET / SILENT / GARBAGE (+ hex dump)
+ *   - drops GARBAGE clients; everything else is forwarded transparently
  *   - appends findings to /tmp/x11vnc.log (visible through /api/diag)
  */
 
@@ -34,7 +38,7 @@ function peerOwner(sock) {
     const rport = sock.remotePort;
     if (!rip || !rport) return 'no-peer-info';
     const parts = rip.split('.').map(Number);
-    if (parts.length !== 4) return 'peer-v6 ' + rip + ':' + rport;
+    if (parts.length !== 4) return 'peer ' + rip + ':' + rport;
     const hexIp =
       parts[3].toString(16).padStart(2, '0') +
       parts[2].toString(16).padStart(2, '0') +
@@ -46,7 +50,7 @@ function peerOwner(sock) {
     for (const line of lines) {
       const f = line.trim().split(/\s+/);
       if (f.length < 10) continue;
-      if (f[1] === localKey && f[2].endsWith(':170C') && f[3] === '01') { inode = f[9]; break; }
+      if (f[1] === localKey && (f[2].endsWith(':170C') || f[2].endsWith(':170D')) && f[3] === '01') { inode = f[9]; break; }
     }
     if (!inode) return 'inode-not-found';
     for (const pid of fs.readdirSync('/proc')) {
@@ -63,23 +67,61 @@ function peerOwner(sock) {
         }
       }
     }
-    return 'inode=' + inode + ' owner-not-found';
+    return 'inode=' + inode + ' owner-not-found(netns sidecar?)';
   } catch (e) {
     return 'lookup-error ' + e.message;
   }
 }
 
+/* Upstream host: remembered across connections; auto-detect v4 vs v6. */
+let upHost = null; // null = not yet detected
+function connectUp(cb) {
+  const hosts = upHost ? [upHost] : ['127.0.0.1', '::1'];
+  let i = 0;
+  const attempt = () => {
+    if (i >= hosts.length) return cb(null);
+    const host = hosts[i++];
+    const s = net.connect({ host: host, port: TARGET_PORT });
+    s.once('connect', () => { if (!upHost) appendLog('upstream connected via ' + host + ':' + TARGET_PORT); upHost = host; cb(s); });
+    s.once('error', (e) => {
+      appendLog('upstream ' + host + ':' + TARGET_PORT + ' failed: ' + (e.code || e.message));
+      try { s.destroy(); } catch (err) {}
+      attempt();
+    });
+  };
+  attempt();
+}
+
 const server = net.createServer((client) => {
   const owner = peerOwner(client);
   const t0 = Date.now();
-  const up = net.connect({ host: '127.0.0.1', port: TARGET_PORT });
-  up.setNoDelay(true);
   client.setNoDelay(true);
 
+  let up = null;
   let decided = false;
   let garbage = false;
   let pending = [];
-  let total = 0;
+  let firstForUp = null; // bytes to replay once upstream is ready
+
+  connectUp((socket) => {
+    if (!socket) {
+      appendLog('conn from ' + client.remoteAddress + ':' + client.remotePort +
+        ' owner[' + owner + '] NO UPSTREAM (x11vnc not listening on 5901?)');
+      try { client.destroy(); } catch (e) {}
+      return;
+    }
+    up = socket;
+    up.setNoDelay(true);
+    up.on('data', (d) => {
+      if (!garbage && client.writable) client.write(d);
+    });
+    up.on('error', (e) => {
+      appendLog('upstream error ' + (e.code || e.message) + ' owner[' + owner + ']');
+      try { client.destroy(); } catch (err) {}
+    });
+    up.on('close', () => { try { client.destroy(); } catch (err) {} });
+    if (firstForUp && up.writable) { up.write(firstForUp); firstForUp = null; }
+  });
 
   const decide = () => {
     if (decided) return;
@@ -97,11 +139,14 @@ const server = net.createServer((client) => {
       ' owner[' + owner + '] class=' + cls + ' afterMs=' + (Date.now() - t0));
     if (cls.indexOf('GARBAGE') === 0) {
       garbage = true;
+      if (up) { try { up.destroy(); } catch (e) {} }
       try { client.destroy(); } catch (e) {}
-      try { up.destroy(); } catch (e) {}
       return;
     }
-    if (first.length && up.writable) up.write(first);
+    if (first.length) {
+      if (up && up.writable) up.write(first);
+      else firstForUp = first;
+    }
   };
 
   client.setTimeout(2000);
@@ -110,25 +155,20 @@ const server = net.createServer((client) => {
   client.on('data', (d) => {
     if (!decided) {
       pending.push(d);
-      total += d.length;
+      let total = 0;
+      for (const b of pending) total += b.length;
       if (total >= 4) decide();
       return;
     }
     if (garbage) return;
-    if (!up.destroyed && up.writable) up.write(d);
+    if (up && up.writable) up.write(d);
   });
 
-  up.on('data', (d) => {
-    if (!garbage && client.writable) client.write(d);
-  });
-
-  const cleanup = () => { try { client.destroy(); } catch (e) {} try { up.destroy(); } catch (e) {} };
+  const cleanup = () => { try { client.destroy(); } catch (e) {} if (up) { try { up.destroy(); } catch (e) {} } };
   client.on('close', cleanup);
   client.on('error', cleanup);
-  up.on('close', () => { try { client.destroy(); } catch (e) {} });
-  up.on('error', () => { try { client.destroy(); } catch (e) {} });
 });
 
 server.listen(LISTEN_PORT, '127.0.0.1', () => {
-  appendLog('listening on 127.0.0.1:' + LISTEN_PORT + ' -> 127.0.0.1:' + TARGET_PORT);
+  appendLog('v2 listening on 127.0.0.1:' + LISTEN_PORT + ' -> x11vnc :' + TARGET_PORT + ' (auto v4/v6)');
 });
