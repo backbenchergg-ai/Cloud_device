@@ -42,6 +42,7 @@ COPY server.js ./
 COPY src ./src
 COPY public ./public
 COPY supervisord.conf /app/supervisord.conf
+COPY vnc-proxy.js /app/vnc-proxy.js
 COPY start-desktop.sh /app/start-desktop.sh
 COPY start-chromium.sh /app/start-chromium.sh
 RUN chmod +x /app/start-desktop.sh /app/start-chromium.sh
