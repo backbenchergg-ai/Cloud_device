@@ -91,9 +91,97 @@ app.use(auth.middleware);
 
 /* ---------------- routes ---------------- */
 
-// Root = the full desktop, full screen, auto-connecting, touch friendly.
+/* ---------------- boot / launcher page (root) ----------------
+ * Solves the free-plan cold-start experience:
+ *   1. Renders a "Starting your cloud desktop..." screen instead of
+ *      redirecting straight into noVNC (which would show "Failed to
+ *      connect" while x11vnc is still booting).
+ *   2. Polls /api/status until x11 AND vnc are really up, then embeds the
+ *      full-screen VNC viewer.
+ *   3. Keeps a 4-minute heartbeat while the tab is open so the Render free
+ *      container does not spin down mid-session (15 min idle limit).       */
+const WAIT_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Virtual RDP</title>
+<style>
+  body{margin:0;background:#0d1117;color:#e6e9f0;height:100vh;overflow:hidden;
+       font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  #boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
+        justify-content:center;gap:14px;z-index:10}
+  .spin{width:44px;height:44px;border:4px solid #2a3142;border-top-color:#4f8cff;
+        border-radius:50%;animation:sp 1s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  h1{font-size:18px;margin:0}
+  p{margin:0;color:#8b93a7;font-size:13px;text-align:center;max-width:84vw;line-height:1.5}
+  a{color:#4f8cff;text-decoration:none}
+  #elapsed{color:#4f8cff;font-size:13px;font-variant-numeric:tabular-nums}
+  #retry{display:none;background:#4f8cff;border:0;border-radius:10px;padding:10px 18px;
+         color:#fff;font-size:14px;cursor:pointer}
+  #stage{position:fixed;inset:0;display:none}
+  iframe{border:0;width:100%;height:100%}
+  #panelBtn{position:fixed;top:8px;right:8px;z-index:20;background:rgba(22,27,38,.8);
+            color:#8b93a7;border:1px solid #2a3142;border-radius:8px;padding:5px 11px;
+            font-size:12px;text-decoration:none;opacity:.75}
+  #panelBtn:hover{color:#e6e9f0;opacity:1}
+</style></head>
+<body>
+<div id="stage"><iframe id="vnc" allow="clipboard-read; clipboard-write"
+  src="/vnc.html?autoconnect=true&amp;reconnect=true&amp;reconnect_delay=2000&amp;resize=scale&amp;path=websockify"></iframe></div>
+<div id="boot">
+  <div class="spin"></div>
+  <h1>Starting your cloud desktop…</h1>
+  <p>Free-plan containers sleep when idle — cold start can take up to 60 seconds.<br>
+     This page connects automatically. Keep it open.</p>
+  <div id="elapsed">0 s</div>
+  <button id="retry" onclick="location.reload()">Retry now</button>
+  <p><a href="/vnc.html?autoconnect=true&amp;reconnect=true&amp;reconnect_delay=2000&amp;resize=scale&amp;path=websockify">Open desktop view directly</a>
+     &nbsp;·&nbsp; <a href="/panel">Control panel</a></p>
+</div>
+<a id="panelBtn" href="/panel" style="display:none">Panel</a>
+<script>
+var stage=document.getElementById('stage'),boot=document.getElementById('boot'),
+    elapsedEl=document.getElementById('elapsed'),retryBtn=document.getElementById('retry'),
+    panelBtn=document.getElementById('panelBtn');
+var started=Date.now(),ready=false,consecFail=0;
+function elapsed(){return Math.round((Date.now()-started)/1000)}
+function showDesktop(){
+  if(ready)return;ready=true;
+  boot.style.display='none';stage.style.display='block';panelBtn.style.display='block';
+}
+function check(){
+  fetch('/api/status',{cache:'no-store'}).then(function(r){
+    if(!r.ok)throw new Error('http '+r.status);
+    return r.json();
+  }).then(function(d){
+    consecFail=0;
+    if(d&&d.x11&&d.vnc)showDesktop();
+  }).catch(function(){consecFail++;});
+}
+check();
+var fast=setInterval(function(){
+  if(ready){clearInterval(fast);return;}
+  elapsedEl.textContent=elapsed()+' s';
+  if(consecFail>=15){
+    elapsedEl.textContent='Backend not reachable ('+elapsed()+' s)';
+    retryBtn.style.display='block';
+  } else { check(); }
+},2000);
+/* Keep-alive heartbeat: one tiny request every 4 minutes keeps the free
+   container awake for as long as this tab stays open (15 min idle limit). */
+setInterval(function(){ if(ready)check(); },240000);
+/* After 2 minutes with no backend, surface the retry button. */
+setTimeout(function(){
+  if(ready)return;
+  retryBtn.style.display='block';
+  elapsedEl.textContent='Still starting… ('+elapsed()+' s)';
+},120000);
+</script>
+</body></html>`;
+
+// Root = boot screen that auto-connects to the full desktop once it is ready.
 app.get('/', (req, res) => {
-  res.redirect('/vnc.html?autoconnect=true&reconnect=true&reconnect_delay=2000&resize=scale&path=websockify');
+  res.type('html').send(WAIT_PAGE);
 });
 
 app.get('/panel', (req, res) => res.sendFile(path.join(__dirname, 'public', 'panel.html')));
