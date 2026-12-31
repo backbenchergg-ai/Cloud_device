@@ -19,14 +19,9 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const express = require('express');
+const { WebSocketServer } = require('ws');
 
 const auth = require('./src/auth');
-const { createVncBridge, RFB_CLIENT_VERSION } = require('./src/vnc-bridge');
-
-if (process.env.NODE_ENV === 'production' && !process.env.ACCESS_PASSWORD) {
-  console.error('ACCESS_PASSWORD is required when NODE_ENV=production. Set it in Render before deploying.');
-  process.exit(1);
-}
 
 const app = express();
 app.disable('x-powered-by');
@@ -106,23 +101,10 @@ app.get('/panel', (req, res) => res.sendFile(path.join(__dirname, 'public', 'pan
 // Quick VNC reachability probe (127.0.0.1:5900)
 function probeVnc() {
   return new Promise((resolve) => {
-    const socket = net.connect({ host: '127.0.0.1', port: 5900 });
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      resolve(result);
-    };
-    const timer = setTimeout(() => finish(false), 1500);
-    socket.setNoDelay(true);
-    socket.on('connect', () => socket.write(RFB_CLIENT_VERSION));
-    socket.on('data', (data) => {
-      if (data.toString('ascii').startsWith('RFB ')) finish(true);
-    });
-    socket.on('error', () => finish(false));
-    socket.on('close', () => finish(false));
+    const s = net.connect({ host: '127.0.0.1', port: 5900 });
+    const t = setTimeout(() => { s.destroy(); resolve(false); }, 800);
+    s.on('connect', () => { clearTimeout(t); s.destroy(); resolve(true); });
+    s.on('error', () => { clearTimeout(t); resolve(false); });
   });
 }
 
@@ -374,14 +356,56 @@ function stopClicker(id, reason) {
   if (reason) s.stoppedReason = String(reason).slice(0, 200);
 }
 
-/* ---------------- WebSocket bridge: browser <-> x11vnc :5900 ---------------- */
+/* ---------------- WebSocket relay: browser  <->  x11vnc :5900 ---------------- */
 
-// Terminate the browser WebSocket here, then speak raw RFB over localhost.
-// The bridge sends the RFB client version immediately; this is important for
-// libvncserver's 100 ms connection-type probe and avoids silent disconnects.
+// Standard websockify architecture (same as every noVNC deployment):
+//   browser <-> WebSocket terminated HERE by the `ws` library
+//           <-> plain RFB TCP stream to 127.0.0.1:5900 (x11vnc)
+//
+// Why not let x11vnc speak WebSocket itself (raw pipe)?  Debian's x11vnc
+// (libvncserver 0.9.13) ECHOES `Sec-WebSocket-Protocol: binary` even when the
+// client requested NO subprotocol.  noVNC 1.3+ connects with protocols=[] so
+// the response violates RFC 6455 and Chrome kills the socket (close 1006,
+// "Failed to connect to server").  Terminating the WebSocket here fixes that,
+// and x11vnc then sees a normal RFB client (its most tested code path —
+// auto-detected: it only enters websocket mode when the first bytes are HTTP).
+const wss = new WebSocketServer({
+  noServer: true,
+  // echo a subprotocol ONLY if the client requested one (RFC 6455 §4.2.2)
+  handleProtocols: (protocols) =>
+    protocols && protocols.size ? (protocols.has('binary') ? 'binary' : [...protocols][0]) : false
+});
+
 const server = http.createServer(app);
-const vncBridge = createVncBridge({ auth, logger: console });
-server.on('upgrade', vncBridge.handleUpgrade);
+
+server.on('upgrade', (req, socket, head) => {
+  if (!req.url.startsWith('/websockify')) { socket.destroy(); return; }
+  if (!auth.isAuthed(req)) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => bridge(ws));
+});
+
+function bridge(ws) {
+  const vnc = net.connect({ host: '127.0.0.1', port: 5900 });
+  vnc.setNoDelay(true);
+
+  vnc.on('data', (buf) => {
+    if (ws.readyState === ws.OPEN) {
+      try { ws.send(buf, { binary: true }); } catch (e) { /* client gone */ }
+    }
+  });
+  vnc.on('error', () => { try { ws.close(); } catch (e) {} });
+  vnc.on('close', () => { try { ws.close(); } catch (e) {} });
+
+  ws.on('message', (data) => {
+    if (vnc.writable) vnc.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
+  });
+  ws.on('close', () => vnc.destroy());
+  ws.on('error', () => vnc.destroy());
+}
 
 /* ---------------- start ---------------- */
 
@@ -394,7 +418,6 @@ server.listen(PORT, '0.0.0.0', () => {
 
 process.on('SIGTERM', () => {
   for (const id of [...clickers.keys()]) stopClicker(id, 'server stopping');
-  vncBridge.close();
   process.exit(0);
 });
 process.on('uncaughtException', (e) => console.error('[uncaught]', e && e.message));
